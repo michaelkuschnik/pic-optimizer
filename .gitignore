@@ -1,6 +1,18 @@
+# Python
 __pycache__/
 *.pyc
 *.pyo
+.venv/
+venv/
+env/
+*.egg-info/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Debug & log files
 debug_console.txt
 debug_thumb.txt
 diag_err.txt
@@ -10,4 +22,25 @@ startup_debug.log
 startup_error.log
 test_stderr.txt
 test_stderr2.txt
+*.log
+*.tmp
+
+# App cache
 .optimizer_cache/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Claude Code local settings (machine-specific permissions)
+.claude/settings.local.json
