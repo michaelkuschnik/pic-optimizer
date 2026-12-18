@@ -58,6 +58,7 @@ class MainWindow(QMainWindow):
 
         self.editor_screen.back_requested.connect(self._show_gallery)
         self.editor_screen.image_saved.connect(self.gallery_screen.refresh_item)
+        self.editor_screen.image_deleted.connect(self._on_editor_delete)
         self.editor_screen.nav_prev_requested.connect(self._nav_prev)
         self.editor_screen.nav_next_requested.connect(self._nav_next)
 
@@ -126,3 +127,22 @@ class MainWindow(QMainWindow):
             return
         if idx < len(files) - 1:
             self._open_file(str(files[idx + 1]))
+
+    def _on_editor_delete(self, deleted_path: str):
+        """Nach Löschen im Editor: Galerie aktualisieren, nächstes Bild oder zurück."""
+        files = self.gallery_screen.files
+        paths = [str(f) for f in files]
+        try:
+            idx = paths.index(deleted_path)
+        except ValueError:
+            idx = -1
+        # Datei aus Galerie entfernen
+        self.gallery_screen.remove_file(deleted_path)
+        files = self.gallery_screen.files
+        if len(files) == 0:
+            # Keine Dateien mehr → zurück zur Galerie
+            self._show_gallery()
+            return
+        # Nächstes Bild öffnen (oder letztes wenn am Ende)
+        next_idx = min(idx, len(files) - 1)
+        self._open_file(str(files[next_idx]))

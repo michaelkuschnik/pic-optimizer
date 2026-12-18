@@ -1005,6 +1005,7 @@ class HistogramWidget(QWidget):
 class EditorScreen(QWidget):
     back_requested     = pyqtSignal()
     image_saved        = pyqtSignal(str, str)   # (alter Pfad, neuer Pfad)
+    image_deleted      = pyqtSignal(str)         # Pfad der gelöschten Datei
     nav_prev_requested = pyqtSignal()
     nav_next_requested = pyqtSignal()
 
@@ -1093,6 +1094,16 @@ class EditorScreen(QWidget):
             "QPushButton:disabled { background: #555; color: #999; }"
         )
 
+        self._delete_btn = QPushButton("🗑 Löschen")
+        self._delete_btn.setFixedHeight(20)
+        self._delete_btn.setToolTip("Aktuelle Datei löschen")
+        self._delete_btn.clicked.connect(self._delete_current)
+        self._delete_btn.setStyleSheet(
+            "QPushButton { background: #c0392b; color: white; border-radius: 4px;"
+            "  padding: 2px 10px; font-size: 12px; }"
+            "QPushButton:hover { background: #a93226; }"
+        )
+
         _nav_style = (
             "QPushButton { background: #34495e; color: white; border-radius: 4px;"
             "  padding: 2px 10px; font-size: 15px; }"
@@ -1131,6 +1142,8 @@ class EditorScreen(QWidget):
         header.addWidget(self._save_btn)
         header.addSpacing(4)
         header.addWidget(self._restore_btn)
+        header.addSpacing(4)
+        header.addWidget(self._delete_btn)
         header.addSpacing(8)
         header.addWidget(self._nav_prev_btn)
         header.addWidget(self._nav_next_btn)
@@ -2003,6 +2016,33 @@ class EditorScreen(QWidget):
         self._update_action_buttons()
         self._show_original()
         self.image_saved.emit(old_path, str(self._file_path))
+
+    def _delete_current(self):
+        """Löscht die aktuelle Datei nach Bestätigung und navigiert weiter."""
+        if self._file_path is None:
+            return
+        reply = QMessageBox.question(
+            self,
+            "Datei löschen",
+            f"Soll diese Datei wirklich gelöscht werden?\n\n{self._file_path.name}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        path_str = str(self._file_path)
+        # Auch Backup löschen falls vorhanden
+        if self._backup_path and self._backup_path.exists():
+            try:
+                self._backup_path.unlink()
+            except Exception:
+                pass
+        try:
+            self._file_path.unlink()
+        except Exception as e:
+            QMessageBox.warning(self, "Fehler", f"Löschen fehlgeschlagen:\n{e}")
+            return
+        self.image_deleted.emit(path_str)
 
     def _restore_original(self):
         if self._original_at_load is None or self._original_file_path is None:

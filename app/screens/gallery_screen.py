@@ -469,6 +469,17 @@ class GalleryScreen(QWidget):
                 self._schedule_date(row, new)
                 break
 
+    def remove_file(self, file_path: str):
+        """Entfernt eine Datei aus der Galerie-Liste (nach Löschen im Editor)."""
+        for row in range(self._model.rowCount()):
+            item = self._model.item(row)
+            if item and item.data(Qt.ItemDataRole.UserRole) == file_path:
+                self._model.removeRow(row)
+                if row < len(self._files):
+                    self._files.pop(row)
+                self._count_label.setText(f"{len(self._files)} Dateien")
+                break
+
     def keyPressEvent(self, event):
         sel = self._list_view.currentIndex()
         row = sel.row() if sel.isValid() else -1
