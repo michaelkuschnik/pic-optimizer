@@ -2154,14 +2154,20 @@ class EditorScreen(QWidget):
         self._show_original()
 
     def _setup_shortcuts(self):
-        sc_prev = QShortcut(QKeySequence(Qt.Key.Key_Home), self)
-        sc_prev.setContext(Qt.ShortcutContext.WindowShortcut)
-        sc_prev.activated.connect(
-            lambda: self._try_navigate("prev") if self._nav_prev_btn.isEnabled() else None)
-        sc_next = QShortcut(QKeySequence(Qt.Key.Key_End), self)
-        sc_next.setContext(Qt.ShortcutContext.WindowShortcut)
-        sc_next.activated.connect(
-            lambda: self._try_navigate("next") if self._nav_next_btn.isEnabled() else None)
+        # Event-Filter auf Application-Ebene — fängt Home/End unabhängig vom Fokus ab
+        from PyQt6.QtWidgets import QApplication
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        from PyQt6.QtCore import QEvent
+        if event.type() == QEvent.Type.KeyPress and self.isVisible():
+            if event.key() == Qt.Key.Key_Home and self._nav_prev_btn.isEnabled():
+                self._try_navigate("prev")
+                return True
+            elif event.key() == Qt.Key.Key_End and self._nav_next_btn.isEnabled():
+                self._try_navigate("next")
+                return True
+        return super().eventFilter(obj, event)
 
     def set_nav_state(self, has_prev: bool, has_next: bool):
         """Aktiviert/deaktiviert die Prev/Next-Buttons."""
