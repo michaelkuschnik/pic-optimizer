@@ -674,6 +674,7 @@ class VideoEditorScreen(QWidget):
     # ── Öffentliche API ───────────────────────────────────────────────────────
 
     def load_file(self, file_path: str):
+        self._ensure_event_filter()
         self._player.stop()
         self._file_path = Path(file_path)
         # Original-Pfad und History nur beim Laden einer neuen (externen) Datei zurücksetzen
@@ -693,10 +694,29 @@ class VideoEditorScreen(QWidget):
         self._update_header_btns()
 
     def _setup_shortcuts(self):
-        QShortcut(QKeySequence(Qt.Key.Key_Home), self).activated.connect(
-            lambda: self._try_navigate("prev") if self._nav_prev_btn.isEnabled() else None)
-        QShortcut(QKeySequence(Qt.Key.Key_End), self).activated.connect(
-            lambda: self._try_navigate("next") if self._nav_next_btn.isEnabled() else None)
+        self._event_filter_installed = False
+
+    def _ensure_event_filter(self):
+        if not self._event_filter_installed:
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if app:
+                app.installEventFilter(self)
+                self._event_filter_installed = True
+
+    def eventFilter(self, obj, event):
+        from PyQt6.QtCore import QEvent
+        if event.type() == QEvent.Type.KeyPress and self.isVisible():
+            key = event.key()
+            # Pos1/Home oder Pfeil-Links → vorheriges Medium
+            if key in (Qt.Key.Key_Home, Qt.Key.Key_Left) and self._nav_prev_btn.isEnabled():
+                self._try_navigate("prev")
+                return True
+            # Ende/End oder Pfeil-Rechts → nächstes Medium
+            elif key in (Qt.Key.Key_End, Qt.Key.Key_Right) and self._nav_next_btn.isEnabled():
+                self._try_navigate("next")
+                return True
+        return super().eventFilter(obj, event)
 
     def set_nav_state(self, has_prev: bool, has_next: bool):
         self._nav_prev_btn.setEnabled(has_prev)
