@@ -251,6 +251,7 @@ class GalleryScreen(QWidget):
         self._model    = QStandardItemModel()
         self._pool     = QThreadPool.globalInstance()
         self._delegate = _ThumbDelegate()
+        self._sort_by_date = False  # False = Name, True = Datum
         self._build_ui()
 
     def _build_ui(self):
@@ -273,6 +274,16 @@ class GalleryScreen(QWidget):
         self._toggle_btn.setToolTip("Zwischen Dateiname und Aufnahmedatum umschalten")
         self._toggle_btn.clicked.connect(self._toggle_mode)
         self._toggle_btn.setStyleSheet(
+            "QPushButton { background: #ecf0f1; color: #555; border-radius: 6px;"
+            "  font-size: 12px; padding: 2px 10px; }"
+            "QPushButton:hover { background: #bdc3c7; }"
+        )
+
+        self._sort_btn = QPushButton("🔤 Name")
+        self._sort_btn.setFixedHeight(28)
+        self._sort_btn.setToolTip("Sortierung umschalten: Name / Aufnahmedatum")
+        self._sort_btn.clicked.connect(self._toggle_sort)
+        self._sort_btn.setStyleSheet(
             "QPushButton { background: #ecf0f1; color: #555; border-radius: 6px;"
             "  font-size: 12px; padding: 2px 10px; }"
             "QPushButton:hover { background: #bdc3c7; }"
@@ -312,6 +323,8 @@ class GalleryScreen(QWidget):
         header.addWidget(self._folder_label)
         header.addWidget(self._count_label)
         header.addSpacing(8)
+        header.addWidget(self._sort_btn)
+        header.addSpacing(4)
         header.addWidget(self._toggle_btn)
         header.addSpacing(4)
         header.addWidget(self._delete_btn)
@@ -424,6 +437,71 @@ class GalleryScreen(QWidget):
             self._delegate.mode = _ThumbDelegate.MODE_NAME
             self._toggle_btn.setText("📅 Datum anzeigen")
         self._list_view.viewport().update()
+
+    def _toggle_sort(self):
+        self._sort_by_date = not self._sort_by_date
+        if self._sort_by_date:
+            self._sort_btn.setText("📅 Datum")
+            self._sort_by_date_now()
+        else:
+            self._sort_btn.setText("🔤 Name")
+            self._sort_by_name_now()
+
+    def _sort_by_name_now(self):
+        """Sortiert die Galerie alphabetisch nach Dateiname."""
+        # Daten aus Model sammeln
+        items_data = []
+        for row in range(self._model.rowCount()):
+            item = self._model.item(row)
+            if item:
+                items_data.append({
+                    "path": item.data(Qt.ItemDataRole.UserRole),
+                    "icon": item.icon(),
+                    "date": item.data(DATE_ROLE) or "",
+                    "text": item.text(),
+                    "size": item.sizeHint(),
+                })
+        items_data.sort(key=lambda d: Path(d["path"]).name.lower())
+        self._rebuild_model(items_data)
+
+    def _sort_by_date_now(self):
+        """Sortiert die Galerie nach Aufnahmedatum (älteste zuerst)."""
+        items_data = []
+        for row in range(self._model.rowCount()):
+            item = self._model.item(row)
+            if item:
+                items_data.append({
+                    "path": item.data(Qt.ItemDataRole.UserRole),
+                    "icon": item.icon(),
+                    "date": item.data(DATE_ROLE) or "",
+                    "text": item.text(),
+                    "size": item.sizeHint(),
+                })
+
+        def _date_sort_key(d):
+            # Format "dd.mm.yyyy" → "yyyy.mm.dd" für korrekte Sortierung
+            parts = d["date"].split(".")
+            if len(parts) == 3 and len(parts[2]) == 4:
+                return f"{parts[2]}.{parts[1]}.{parts[0]}"
+            return d["date"] or "9999.99.99"  # Ohne Datum ans Ende
+
+        items_data.sort(key=_date_sort_key)
+        self._rebuild_model(items_data)
+
+    def _rebuild_model(self, items_data: list):
+        """Baut das Model aus sortierten Daten neu auf."""
+        self._model.clear()
+        self._files = []
+        for d in items_data:
+            item = QStandardItem()
+            item.setText(d["text"])
+            item.setIcon(d["icon"])
+            item.setData(d["path"], Qt.ItemDataRole.UserRole)
+            item.setData(d["date"], DATE_ROLE)
+            item.setSizeHint(d["size"])
+            self._model.appendRow(item)
+            self._files.append(Path(d["path"]))
+        self._count_label.setText(f"{len(self._files)} Dateien")
 
     def _on_selection_changed(self, selected, deselected):
         self._delete_btn.setEnabled(bool(self._list_view.currentIndex().isValid()))
