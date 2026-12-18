@@ -2135,6 +2135,11 @@ class EditorScreen(QWidget):
         self._adj_base = None
         self._adj_preview_img = None
         self._adj_scale_factor = 1
+        # Anpassen-Slider auf Neutralwerte zurücksetzen
+        for name, slider in self._adjust_sliders.items():
+            slider.blockSignals(True)
+            slider.setValue(self._ADJ_NEUTRAL.get(name, 0))
+            slider.blockSignals(False)
         self._ent_base = None
         self._distortion_base = None
         self._quad_base = None
