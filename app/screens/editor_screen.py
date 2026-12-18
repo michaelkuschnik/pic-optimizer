@@ -2088,6 +2088,7 @@ class EditorScreen(QWidget):
     # ── Laden / Anzeige ───────────────────────────────────────────────────────
 
     def load_file(self, file_path: str):
+        self._ensure_event_filter()
         self._file_path = Path(file_path)
         self._file_label.setText(self._file_path.name)
 
@@ -2154,17 +2155,26 @@ class EditorScreen(QWidget):
         self._show_original()
 
     def _setup_shortcuts(self):
-        # Event-Filter auf Application-Ebene — fängt Home/End unabhängig vom Fokus ab
-        from PyQt6.QtWidgets import QApplication
-        QApplication.instance().installEventFilter(self)
+        self._event_filter_installed = False
+
+    def _ensure_event_filter(self):
+        if not self._event_filter_installed:
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if app:
+                app.installEventFilter(self)
+                self._event_filter_installed = True
 
     def eventFilter(self, obj, event):
         from PyQt6.QtCore import QEvent
         if event.type() == QEvent.Type.KeyPress and self.isVisible():
-            if event.key() == Qt.Key.Key_Home and self._nav_prev_btn.isEnabled():
+            key = event.key()
+            # Pos1/Home oder Pfeil-Links → vorheriges Bild
+            if key in (Qt.Key.Key_Home, Qt.Key.Key_Left) and self._nav_prev_btn.isEnabled():
                 self._try_navigate("prev")
                 return True
-            elif event.key() == Qt.Key.Key_End and self._nav_next_btn.isEnabled():
+            # Ende/End oder Pfeil-Rechts → nächstes Bild
+            elif key in (Qt.Key.Key_End, Qt.Key.Key_Right) and self._nav_next_btn.isEnabled():
                 self._try_navigate("next")
                 return True
         return super().eventFilter(obj, event)
