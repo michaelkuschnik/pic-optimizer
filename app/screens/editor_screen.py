@@ -2046,15 +2046,6 @@ class EditorScreen(QWidget):
             clear_btn.clicked.connect(self._draw_clear_all)
             layout.addWidget(clear_btn)
 
-            apply_btn = QPushButton("✓ Übernehmen")
-            apply_btn.setStyleSheet(
-                "QPushButton { background: #27ae60; color: white; border-radius: 6px;"
-                "  padding: 8px; font-size: 13px; font-weight: bold; }"
-                "QPushButton:hover { background: #2ecc71; }"
-            )
-            apply_btn.clicked.connect(self._draw_commit)
-            layout.addWidget(apply_btn)
-
         elif key == "text":
             # ── Texteingabe ───────────────────────────────────────────────
             self._text_input = QLineEdit()
@@ -2116,19 +2107,6 @@ class EditorScreen(QWidget):
             )
             del_btn.clicked.connect(self._text_delete_selected)
             layout.addWidget(del_btn)
-
-            sep3 = QFrame(); sep3.setFrameShape(QFrame.Shape.HLine)
-            sep3.setStyleSheet("color: #ccc;")
-            layout.addWidget(sep3)
-
-            apply_btn = QPushButton("✓ Übernehmen")
-            apply_btn.setStyleSheet(
-                "QPushButton { background: #27ae60; color: white; border-radius: 6px;"
-                "  padding: 8px; font-size: 13px; font-weight: bold; }"
-                "QPushButton:hover { background: #2ecc71; }"
-            )
-            apply_btn.clicked.connect(self._text_commit)
-            layout.addWidget(apply_btn)
 
         elif key == "bildgroesse":
             # ── Auflösung ──────────────────────────────────────────────────
@@ -2699,12 +2677,6 @@ class EditorScreen(QWidget):
                     self._adj_histogram.set_image(self._original, immediate=True)
             else:
                 self._adj_commit()
-
-        # Zeichnen/Text: Beim Verlassen automatisch committen
-        if key == "zeichnen" and not checked and self._canvas._draw_shapes:
-            self._draw_commit()
-        if key == "text" and not checked and self._canvas._text_items:
-            self._text_commit()
 
         if checked:
             self._sidebar.setCurrentWidget(self._panels[key])
