@@ -4,6 +4,7 @@ from PyQt6.QtWidgets import (
     QToolBar, QSizePolicy, QStackedWidget, QFrame,
     QSlider, QSpinBox, QFormLayout, QComboBox,
     QScrollArea, QCheckBox, QMessageBox,
+    QColorDialog, QFontComboBox, QButtonGroup, QLineEdit,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QSize, QRect, QRectF, QPoint, QThread, QTimer
 from PyQt6.QtGui import QPixmap, QImage, QFont, QAction, QPainter, QPen, QColor, QCursor, QPainterPath, QBrush, QShortcut, QKeySequence
@@ -61,6 +62,8 @@ class ImageCanvas(QWidget):
     MODE_PAINT  = 5
     MODE_QUAD   = 6
     MODE_PICK_POINT = 7   # einmaliger Klick → Koordinaten zurück
+    MODE_DRAW = 8         # Formen zeichnen (Rechteck, Ellipse, Linie, Freihand)
+    MODE_TEXT = 9         # Text-Overlays platzieren/verschieben/drehen
 
     SHAPE_RECT     = 0
     SHAPE_CIRCLE   = 1
@@ -108,6 +111,23 @@ class ImageCanvas(QWidget):
         self._paint_brush_size: int = 20
         self._quad_points: list[QPoint] = []
         self._quad_img_points: list[tuple] = []
+
+        # Zeichnen-State
+        self._draw_shapes: list[dict] = []       # fertige Formen (Bildkoordinaten)
+        self._draw_current: dict | None = None   # Form beim Zeichnen
+        self._draw_tool = "freehand"              # rect, ellipse, line, freehand
+        self._draw_color = QColor(255, 0, 0)
+        self._draw_width = 3
+        self._draw_filled = False
+
+        # Text-State
+        self._text_items: list[dict] = []        # Text-Overlays (Bildkoordinaten)
+        self._text_active_idx: int = -1
+        self._text_dragging = False
+        self._text_rotating = False
+        self._text_drag_offset = (0.0, 0.0)
+        self._text_rot_start = 0.0
+        self._text_rot_start_angle = 0.0
 
         self.setMinimumSize(200, 200)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -378,8 +398,10 @@ class ImageCanvas(QWidget):
             self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
         elif mode in (self.MODE_ADJUST, self.MODE_ROTATE):
             self.setCursor(QCursor(Qt.CursorShape.SizeHorCursor))
-        elif mode in (self.MODE_LASSO, self.MODE_PAINT, self.MODE_QUAD):
+        elif mode in (self.MODE_LASSO, self.MODE_PAINT, self.MODE_QUAD, self.MODE_DRAW):
             self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
+        elif mode == self.MODE_TEXT:
+            self.setCursor(QCursor(Qt.CursorShape.IBeamCursor))
         else:
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
         self.update()
@@ -566,6 +588,18 @@ class ImageCanvas(QWidget):
             painter.setPen(QPen(QColor(0, 0, 0), 1, Qt.PenStyle.DotLine))
             painter.drawEllipse(self._paint_pos, r, r)
 
+        # ── Zeichnen-Overlay ──────────────────────────────────────────────────
+        if self._draw_shapes or self._draw_current:
+            ox, oy, scale = self._img_transform()
+            for shape in self._draw_shapes + ([self._draw_current] if self._draw_current else []):
+                self._paint_draw_shape(painter, shape, ox, oy, scale)
+
+        # ── Text-Overlay ──────────────────────────────────────────────────────
+        if self._text_items:
+            ox, oy, scale = self._img_transform()
+            for i, item in enumerate(self._text_items):
+                self._paint_text_item(painter, item, i, ox, oy, scale)
+
         painter.end()
 
     # ── Maus-Events ───────────────────────────────────────────────────────────
@@ -605,6 +639,21 @@ class ImageCanvas(QWidget):
                 self.quad_point_added.emit(list(self._quad_img_points))
                 self.update()
             return
+        if self._mode == self.MODE_DRAW:
+            ix, iy = self._canvas_to_img(event.pos())
+            self._draw_current = {
+                "type": self._draw_tool,
+                "points": [(ix, iy)],
+                "color": (self._draw_color.red(), self._draw_color.green(),
+                          self._draw_color.blue(), self._draw_color.alpha()),
+                "width": self._draw_width,
+                "filled": self._draw_filled,
+            }
+            self._is_dragging = True
+            return
+        if self._mode == self.MODE_TEXT:
+            self._handle_text_press(event.pos())
+            return
         if self._mode == self.MODE_CROP and self._crop_shape == self.SHAPE_FREEHAND:
             # Jeder Klick startet neu
             self._freehand_raw = None
@@ -642,6 +691,21 @@ class ImageCanvas(QWidget):
             if self._is_dragging:
                 ix, iy = self._canvas_to_img(event.pos())
                 self.paint_stroke.emit(ix, iy)
+            return
+        if self._mode == self.MODE_DRAW and self._is_dragging and self._draw_current:
+            ix, iy = self._canvas_to_img(event.pos())
+            if self._draw_current["type"] == "freehand":
+                self._draw_current["points"].append((ix, iy))
+            else:
+                pts = self._draw_current["points"]
+                if len(pts) == 1:
+                    pts.append((ix, iy))
+                else:
+                    pts[1] = (ix, iy)
+            self.update()
+            return
+        if self._mode == self.MODE_TEXT:
+            self._handle_text_move(event.pos())
             return
 
         # Cursor-Feedback im Crop-Modus (auch ohne Dragging)
@@ -734,6 +798,20 @@ class ImageCanvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event):
+        if self._is_dragging and self._mode == self.MODE_DRAW and self._draw_current:
+            pts = self._draw_current["points"]
+            # Mindestgröße: mindestens 2 Punkte und etwas Distanz
+            if len(pts) >= 2:
+                self._draw_shapes.append(self._draw_current)
+            self._draw_current = None
+            self._is_dragging = False
+            self.update()
+            return
+        if self._mode == self.MODE_TEXT:
+            self._text_dragging = False
+            self._text_rotating = False
+            self._is_dragging = False
+            return
         if self._is_dragging and self._mode == self.MODE_PICK_POINT:
             ix, iy = self._canvas_to_img(event.pos())
             self._is_dragging = False
@@ -794,8 +872,211 @@ class ImageCanvas(QWidget):
             self._crop_interact = "none"
         self._is_dragging = False
 
+    # ── Zeichnen: Paint-Hilfsmethode ───────────────────────────────────────────
+
+    def _paint_draw_shape(self, painter: QPainter, shape: dict,
+                          ox: float, oy: float, scale: float):
+        """Rendert eine Zeichenform (Bildkoordinaten → Canvas-Koordinaten)."""
+        pts = shape["points"]
+        if len(pts) < 2 and shape["type"] != "freehand":
+            return
+        r, g, b, a = shape["color"]
+        color = QColor(r, g, b, a)
+        w = max(1, int(shape["width"] * scale))
+        painter.setPen(QPen(color, w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                            Qt.PenJoinStyle.RoundJoin))
+        if shape["type"] == "rect":
+            x1, y1 = pts[0]; x2, y2 = pts[1]
+            rect = QRectF(ox + x1 * scale, oy + y1 * scale,
+                          (x2 - x1) * scale, (y2 - y1) * scale).normalized()
+            if shape["filled"]:
+                painter.setBrush(color)
+            else:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(rect)
+        elif shape["type"] == "ellipse":
+            x1, y1 = pts[0]; x2, y2 = pts[1]
+            rect = QRectF(ox + x1 * scale, oy + y1 * scale,
+                          (x2 - x1) * scale, (y2 - y1) * scale).normalized()
+            if shape["filled"]:
+                painter.setBrush(color)
+            else:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(rect)
+        elif shape["type"] == "line":
+            x1, y1 = pts[0]; x2, y2 = pts[1]
+            from PyQt6.QtCore import QPointF
+            painter.drawLine(QPointF(ox + x1 * scale, oy + y1 * scale),
+                             QPointF(ox + x2 * scale, oy + y2 * scale))
+        elif shape["type"] == "freehand" and len(pts) >= 2:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            from PyQt6.QtCore import QPointF
+            path = QPainterPath()
+            path.moveTo(QPointF(ox + pts[0][0] * scale, oy + pts[0][1] * scale))
+            for px, py in pts[1:]:
+                path.lineTo(QPointF(ox + px * scale, oy + py * scale))
+            painter.drawPath(path)
+
+    # ── Text: Paint-Hilfsmethode ───────────────────────────────────────────────
+
+    def _paint_text_item(self, painter: QPainter, item: dict, idx: int,
+                         ox: float, oy: float, scale: float):
+        """Rendert ein Text-Overlay auf dem Canvas."""
+        cx = ox + item["x"] * scale
+        cy = oy + item["y"] * scale
+        font_size = max(6, int(item["font_size"] * scale))
+        font = QFont(item["font_family"], font_size)
+        r, g, b = item["color"][:3]
+        color = QColor(r, g, b)
+        painter.save()
+        painter.translate(cx, cy)
+        painter.rotate(item.get("rotation", 0))
+        painter.setFont(font)
+        # Textumriss für Lesbarkeit
+        fm = painter.fontMetrics()
+        br = fm.boundingRect(item["text"])
+        # Hintergrund-Schatten
+        painter.setPen(QColor(0, 0, 0, 120))
+        painter.drawText(2, fm.ascent() + 2, item["text"])
+        # Eigentlicher Text
+        painter.setPen(color)
+        painter.drawText(0, fm.ascent(), item["text"])
+        # Auswahlrahmen wenn aktiv
+        if idx == self._text_active_idx:
+            sel_rect = QRectF(br.x() - 4, -2, br.width() + 8, br.height() + 4)
+            painter.setPen(QPen(QColor(52, 152, 219), 1, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(sel_rect)
+            # Rotations-Henkel
+            handle_x = sel_rect.center().x()
+            handle_y = sel_rect.top() - 20
+            painter.setPen(QPen(QColor(52, 152, 219), 2))
+            painter.drawLine(int(handle_x), int(sel_rect.top()), int(handle_x), int(handle_y + 6))
+            painter.setBrush(QColor(52, 152, 219))
+            from PyQt6.QtCore import QPointF
+            painter.drawEllipse(QPointF(handle_x, handle_y), 6, 6)
+        painter.restore()
+
+    # ── Text: Mouse-Hilfsmethoden ──────────────────────────────────────────────
+
+    def _text_bbox_canvas(self, item: dict) -> tuple:
+        """Gibt (cx, cy, width, height, rotation) des Text-Items in Canvas-Koord. zurück."""
+        ox, oy, scale = self._img_transform()
+        cx = ox + item["x"] * scale
+        cy = oy + item["y"] * scale
+        font_size = max(6, int(item["font_size"] * scale))
+        font = QFont(item["font_family"], font_size)
+        from PyQt6.QtGui import QFontMetrics
+        fm = QFontMetrics(font)
+        br = fm.boundingRect(item["text"])
+        return cx, cy, br.width(), br.height(), item.get("rotation", 0)
+
+    def _handle_text_press(self, pos: QPoint):
+        import math
+        ox, oy, scale = self._img_transform()
+        # Prüfen ob Rotations-Henkel oder Text getroffen
+        for i in range(len(self._text_items) - 1, -1, -1):
+            item = self._text_items[i]
+            cx, cy, tw, th, rot = self._text_bbox_canvas(item)
+            # Punkt relativ zum Text-Anker, invers rotiert
+            dx = pos.x() - cx
+            dy = pos.y() - cy
+            rad = -math.radians(rot)
+            lx = dx * math.cos(rad) - dy * math.sin(rad)
+            ly = dx * math.sin(rad) + dy * math.cos(rad)
+            # Rotations-Henkel prüfen (oberhalb des Textes)
+            handle_x = tw / 2
+            handle_y = -22
+            if (lx - handle_x) ** 2 + (ly - handle_y) ** 2 < 144:  # Radius 12px
+                self._text_active_idx = i
+                self._text_rotating = True
+                self._is_dragging = True
+                self._text_rot_start = math.degrees(math.atan2(pos.y() - cy, pos.x() - cx))
+                self._text_rot_start_angle = rot
+                self.update()
+                return
+            # Text-Bounding-Box prüfen
+            if -6 <= lx <= tw + 6 and -4 <= ly <= th + 4:
+                self._text_active_idx = i
+                self._text_dragging = True
+                self._is_dragging = True
+                self._text_drag_offset = (lx, ly)
+                self.setCursor(Qt.CursorShape.SizeAllCursor)
+                self.update()
+                return
+        # Nichts getroffen → Auswahl aufheben
+        self._text_active_idx = -1
+        self.update()
+
+    def _handle_text_move(self, pos: QPoint):
+        import math
+        if self._text_dragging and self._text_active_idx >= 0:
+            item = self._text_items[self._text_active_idx]
+            ox, oy, scale = self._img_transform()
+            rot = item.get("rotation", 0)
+            # Inverse Rotation der Drag-Offset-Korrektur
+            dx = pos.x() - ox
+            dy = pos.y() - oy
+            lx_off, ly_off = self._text_drag_offset
+            rad = math.radians(rot)
+            # Rotierter Offset zurückrechnen
+            off_cx = lx_off * math.cos(rad) - ly_off * math.sin(rad)
+            off_cy = lx_off * math.sin(rad) + ly_off * math.cos(rad)
+            item["x"] = (dx - off_cx) / scale
+            item["y"] = (dy - off_cy) / scale
+            self.update()
+        elif self._text_rotating and self._text_active_idx >= 0:
+            item = self._text_items[self._text_active_idx]
+            ox, oy, scale = self._img_transform()
+            cx = ox + item["x"] * scale
+            cy = oy + item["y"] * scale
+            angle = math.degrees(math.atan2(pos.y() - cy, pos.x() - cx))
+            delta = angle - self._text_rot_start
+            item["rotation"] = self._text_rot_start_angle + delta
+            self.update()
+        elif not self._is_dragging:
+            # Cursor anpassen wenn über Text
+            for i in range(len(self._text_items) - 1, -1, -1):
+                cx, cy, tw, th, rot = self._text_bbox_canvas(self._text_items[i])
+                dx = pos.x() - cx
+                dy = pos.y() - cy
+                rad = -math.radians(rot)
+                lx = dx * math.cos(rad) - dy * math.sin(rad)
+                ly = dx * math.sin(rad) + dy * math.cos(rad)
+                if -6 <= lx <= tw + 6 and -4 <= ly <= th + 4:
+                    self.setCursor(Qt.CursorShape.SizeAllCursor)
+                    return
+            self.setCursor(Qt.CursorShape.IBeamCursor)
+
 
 # ── Hilfsroutine für Crop-Abdunklung ─────────────────────────────────────────
+
+def _resolve_font_path(family: str) -> str:
+    """Findet den Pfad zur .ttf-Datei für eine Schriftfamilie."""
+    import os
+    fonts_dir = "C:/Windows/Fonts"
+    _map = {
+        "Arial": "arial.ttf", "Arial Black": "ariblk.ttf",
+        "Times New Roman": "times.ttf", "Courier New": "cour.ttf",
+        "Verdana": "verdana.ttf", "Tahoma": "tahoma.ttf",
+        "Georgia": "georgia.ttf", "Impact": "impact.ttf",
+        "Comic Sans MS": "comic.ttf", "Trebuchet MS": "trebuc.ttf",
+        "Segoe UI": "segoeui.ttf", "Calibri": "calibri.ttf",
+        "Consolas": "consola.ttf", "Cambria": "cambria.ttc",
+        "Segoe UI Variable": "SegUIVar.ttf",
+    }
+    if family in _map:
+        p = os.path.join(fonts_dir, _map[family])
+        if os.path.exists(p):
+            return p
+    # Versuch: Familienname direkt als Dateiname
+    for ext in (".ttf", ".ttc", ".otf"):
+        p = os.path.join(fonts_dir, family.lower().replace(" ", "") + ext)
+        if os.path.exists(p):
+            return p
+    # Fallback: Arial
+    return os.path.join(fonts_dir, "arial.ttf")
+
 
 def _subtract_rect(outer: QRect, inner: QRect) -> list[QRect]:
     """Gibt 4 Rechtecke zurück, die outer minus inner abdecken."""
@@ -1170,6 +1451,8 @@ class EditorScreen(QWidget):
             ("hintergrund",    "Hintergrund",    ImageCanvas.MODE_NONE,   ""),
             ("entzerren",      "Entzerren",      ImageCanvas.MODE_NONE,   ""),
             ("anpassen",       "Anpassen",       ImageCanvas.MODE_ADJUST, "← → ziehen zum Anpassen"),
+            ("zeichnen",       "Zeichnen",       ImageCanvas.MODE_DRAW,   "Form im Bild zeichnen"),
+            ("text",           "Text",           ImageCanvas.MODE_TEXT,    "Klicken zum Platzieren"),
             ("bildgroesse",    "Bildgröße",      ImageCanvas.MODE_NONE,   ""),
             ("bildinfos",      "Bildinfos",      ImageCanvas.MODE_NONE,   ""),
         ]
@@ -1699,6 +1982,154 @@ class EditorScreen(QWidget):
             reset_all_btn.clicked.connect(self._adj_reset_all)
             layout.addWidget(reset_all_btn)
 
+        elif key == "zeichnen":
+            # ── Werkzeug-Auswahl ──────────────────────────────────────────
+            tool_lbl = QLabel("Werkzeug:")
+            tool_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
+            layout.addWidget(tool_lbl)
+            tool_row = QHBoxLayout()
+            tool_row.setSpacing(4)
+            self._draw_tool_group = QButtonGroup(self)
+            self._draw_tool_group.setExclusive(True)
+            _tool_style = (
+                "QPushButton { background: #34495e; color: white; border-radius: 6px;"
+                "  padding: 6px 10px; font-size: 12px; }"
+                "QPushButton:checked { background: #3498db; }"
+                "QPushButton:hover { background: #4a6a8a; }"
+            )
+            for tool_id, tool_label in [("rect", "Rechteck"), ("ellipse", "Ellipse"),
+                                         ("line", "Linie"), ("freehand", "Freihand")]:
+                btn = QPushButton(tool_label)
+                btn.setCheckable(True)
+                btn.setStyleSheet(_tool_style)
+                btn.clicked.connect(lambda _, t=tool_id: self._set_draw_tool(t))
+                self._draw_tool_group.addButton(btn)
+                tool_row.addWidget(btn)
+                if tool_id == "freehand":
+                    btn.setChecked(True)
+            layout.addLayout(tool_row)
+
+            # Farbe
+            color_row = QHBoxLayout()
+            color_lbl = QLabel("Farbe:")
+            color_lbl.setStyleSheet("font-size: 12px;")
+            self._draw_color_btn = QPushButton()
+            self._draw_color_btn.setFixedSize(40, 28)
+            self._draw_color_btn.setStyleSheet("background: #ff0000; border: 2px solid #555; border-radius: 4px;")
+            self._draw_color_btn.clicked.connect(self._pick_draw_color)
+            color_row.addWidget(color_lbl)
+            color_row.addWidget(self._draw_color_btn)
+            color_row.addStretch()
+            layout.addLayout(color_row)
+
+            # Strichstärke
+            form = QFormLayout()
+            self._draw_width_slider = _labeled_slider(
+                form, "Stärke:", 1, 30, 3, self._on_draw_width_changed)
+            layout.addLayout(form)
+
+            # Gefüllt
+            self._draw_filled_chk = QCheckBox("Gefüllt")
+            self._draw_filled_chk.toggled.connect(self._on_draw_filled_changed)
+            layout.addWidget(self._draw_filled_chk)
+
+            sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
+            sep2.setStyleSheet("color: #ccc;")
+            layout.addWidget(sep2)
+
+            # Aktionen
+            undo_btn = QPushButton("↺ Letztes rückgängig")
+            undo_btn.clicked.connect(self._draw_undo_last)
+            layout.addWidget(undo_btn)
+
+            clear_btn = QPushButton("Alle löschen")
+            clear_btn.clicked.connect(self._draw_clear_all)
+            layout.addWidget(clear_btn)
+
+            apply_btn = QPushButton("✓ Übernehmen")
+            apply_btn.setStyleSheet(
+                "QPushButton { background: #27ae60; color: white; border-radius: 6px;"
+                "  padding: 8px; font-size: 13px; font-weight: bold; }"
+                "QPushButton:hover { background: #2ecc71; }"
+            )
+            apply_btn.clicked.connect(self._draw_commit)
+            layout.addWidget(apply_btn)
+
+        elif key == "text":
+            # ── Texteingabe ───────────────────────────────────────────────
+            self._text_input = QLineEdit()
+            self._text_input.setPlaceholderText("Text eingeben …")
+            self._text_input.setStyleSheet("padding: 6px; font-size: 13px;")
+            layout.addWidget(self._text_input)
+
+            # Schriftart
+            font_lbl = QLabel("Schriftart:")
+            font_lbl.setStyleSheet("font-size: 12px;")
+            layout.addWidget(font_lbl)
+            self._text_font_combo = QFontComboBox()
+            self._text_font_combo.setCurrentFont(QFont("Arial"))
+            layout.addWidget(self._text_font_combo)
+
+            # Schriftgröße
+            form = QFormLayout()
+            self._text_size_slider = _labeled_slider(
+                form, "Größe:", 8, 200, 36, None)
+            layout.addLayout(form)
+
+            # Farbe
+            color_row = QHBoxLayout()
+            color_lbl = QLabel("Farbe:")
+            color_lbl.setStyleSheet("font-size: 12px;")
+            self._text_color_btn = QPushButton()
+            self._text_color_btn.setFixedSize(40, 28)
+            self._text_color_btn.setStyleSheet("background: #ffffff; border: 2px solid #555; border-radius: 4px;")
+            self._text_color_btn.clicked.connect(self._pick_text_color)
+            color_row.addWidget(color_lbl)
+            color_row.addWidget(self._text_color_btn)
+            color_row.addStretch()
+            layout.addLayout(color_row)
+
+            self._text_color = QColor(255, 255, 255)
+
+            sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
+            sep2.setStyleSheet("color: #ccc;")
+            layout.addWidget(sep2)
+
+            add_btn = QPushButton("+ Text hinzufügen")
+            add_btn.setStyleSheet(
+                "QPushButton { background: #3498db; color: white; border-radius: 6px;"
+                "  padding: 8px; font-size: 13px; }"
+                "QPushButton:hover { background: #5dade2; }"
+            )
+            add_btn.clicked.connect(self._text_add)
+            layout.addWidget(add_btn)
+
+            update_btn = QPushButton("Ausgewählten aktualisieren")
+            update_btn.clicked.connect(self._text_update_selected)
+            layout.addWidget(update_btn)
+
+            del_btn = QPushButton("Ausgewählten löschen")
+            del_btn.setStyleSheet(
+                "QPushButton { background: #e74c3c; color: white; border-radius: 6px;"
+                "  padding: 6px; font-size: 12px; }"
+                "QPushButton:hover { background: #ec7063; }"
+            )
+            del_btn.clicked.connect(self._text_delete_selected)
+            layout.addWidget(del_btn)
+
+            sep3 = QFrame(); sep3.setFrameShape(QFrame.Shape.HLine)
+            sep3.setStyleSheet("color: #ccc;")
+            layout.addWidget(sep3)
+
+            apply_btn = QPushButton("✓ Übernehmen")
+            apply_btn.setStyleSheet(
+                "QPushButton { background: #27ae60; color: white; border-radius: 6px;"
+                "  padding: 8px; font-size: 13px; font-weight: bold; }"
+                "QPushButton:hover { background: #2ecc71; }"
+            )
+            apply_btn.clicked.connect(self._text_commit)
+            layout.addWidget(apply_btn)
+
         elif key == "bildgroesse":
             # ── Auflösung ──────────────────────────────────────────────────
             lbl_res = QLabel("Auflösung ändern:")
@@ -1989,6 +2420,10 @@ class EditorScreen(QWidget):
         # Ausstehende Anpassungen automatisch übernehmen
         if self._adj_base is not None:
             self._adj_commit()
+        if self._canvas._draw_shapes:
+            self._draw_commit()
+        if self._canvas._text_items:
+            self._text_commit()
         # Ausstehende Hintergrund-/Fokus-Vorschau automatisch übernehmen
         if self._focus_base is not None and self._focus_mask is not None:
             self._person_focus_apply()
@@ -2148,6 +2583,11 @@ class EditorScreen(QWidget):
         self._hg_base = None
         self._focus_mask = None
         self._focus_base = None
+        # Zeichnen/Text-State zurücksetzen
+        self._canvas._draw_shapes.clear()
+        self._canvas._draw_current = None
+        self._canvas._text_items.clear()
+        self._canvas._text_active_idx = -1
         self._update_action_buttons()
 
         self._sync_bildgroesse_ui(reset_controls=True)
@@ -2259,6 +2699,12 @@ class EditorScreen(QWidget):
                     self._adj_histogram.set_image(self._original, immediate=True)
             else:
                 self._adj_commit()
+
+        # Zeichnen/Text: Beim Verlassen automatisch committen
+        if key == "zeichnen" and not checked and self._canvas._draw_shapes:
+            self._draw_commit()
+        if key == "text" and not checked and self._canvas._text_items:
+            self._text_commit()
 
         if checked:
             self._sidebar.setCurrentWidget(self._panels[key])
@@ -3313,6 +3759,168 @@ class EditorScreen(QWidget):
         """Maus-Drag-Modus: aktuellen Slider-Stand auf Original anwenden."""
         self._adj_press()
         self._adj_commit()
+
+    # ── Zeichnen ───────────────────────────────────────────────────────────────
+
+    def _set_draw_tool(self, tool: str):
+        self._canvas._draw_tool = tool
+
+    def _pick_draw_color(self):
+        color = QColorDialog.getColor(self._canvas._draw_color, self, "Zeichenfarbe wählen")
+        if color.isValid():
+            self._canvas._draw_color = color
+            self._draw_color_btn.setStyleSheet(
+                f"background: {color.name()}; border: 2px solid #555; border-radius: 4px;")
+
+    def _on_draw_width_changed(self, val: int):
+        self._canvas._draw_width = val
+
+    def _on_draw_filled_changed(self, checked: bool):
+        self._canvas._draw_filled = checked
+
+    def _draw_undo_last(self):
+        if self._canvas._draw_shapes:
+            self._canvas._draw_shapes.pop()
+            self._canvas.update()
+
+    def _draw_clear_all(self):
+        self._canvas._draw_shapes.clear()
+        self._canvas._draw_current = None
+        self._canvas.update()
+
+    def _draw_commit(self):
+        """Alle gezeichneten Formen auf das Bild brennen."""
+        if not self._canvas._draw_shapes or not self._original:
+            return
+        from PIL import ImageDraw
+        self._push_history()
+        img = self._original.convert("RGBA")
+        overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        for shape in self._canvas._draw_shapes:
+            r, g, b, a = shape["color"]
+            color = (r, g, b, a)
+            w = shape["width"]
+            pts = shape["points"]
+            if len(pts) < 2:
+                continue
+            if shape["type"] == "rect":
+                box = [pts[0], pts[1]]
+                if shape["filled"]:
+                    draw.rectangle(box, fill=color, outline=color, width=w)
+                else:
+                    draw.rectangle(box, outline=color, width=w)
+            elif shape["type"] == "ellipse":
+                box = [pts[0], pts[1]]
+                if shape["filled"]:
+                    draw.ellipse(box, fill=color, outline=color, width=w)
+                else:
+                    draw.ellipse(box, outline=color, width=w)
+            elif shape["type"] == "line":
+                draw.line([pts[0], pts[1]], fill=color, width=w)
+            elif shape["type"] == "freehand" and len(pts) >= 2:
+                draw.line(pts, fill=color, width=w, joint="curve")
+        self._original = Image.alpha_composite(img, overlay)
+        if self._original.mode == "RGBA" and not self._has_real_alpha():
+            self._original = self._original.convert("RGB")
+        self._canvas._draw_shapes.clear()
+        self._canvas._draw_current = None
+        self._show_original()
+
+    def _has_real_alpha(self) -> bool:
+        """Prüft ob das Bild tatsächlich Transparenz enthält."""
+        if self._original.mode != "RGBA":
+            return False
+        alpha = self._original.getchannel("A")
+        return alpha.getextrema()[0] < 255
+
+    # ── Text ───────────────────────────────────────────────────────────────────
+
+    def _pick_text_color(self):
+        color = QColorDialog.getColor(self._text_color, self, "Textfarbe wählen")
+        if color.isValid():
+            self._text_color = color
+            self._text_color_btn.setStyleSheet(
+                f"background: {color.name()}; border: 2px solid #555; border-radius: 4px;")
+
+    def _text_add(self):
+        """Neues Text-Overlay in der Bildmitte hinzufügen."""
+        text = self._text_input.text().strip()
+        if not text or not self._original:
+            return
+        iw, ih = self._original.size
+        item = {
+            "text": text,
+            "font_family": self._text_font_combo.currentFont().family(),
+            "font_size": self._text_size_slider.value(),
+            "color": (self._text_color.red(), self._text_color.green(), self._text_color.blue()),
+            "x": iw * 0.3,
+            "y": ih * 0.4,
+            "rotation": 0.0,
+        }
+        self._canvas._text_items.append(item)
+        self._canvas._text_active_idx = len(self._canvas._text_items) - 1
+        self._canvas.update()
+
+    def _text_update_selected(self):
+        """Aktualisiert den ausgewählten Text mit den aktuellen Sidebar-Werten."""
+        idx = self._canvas._text_active_idx
+        if idx < 0 or idx >= len(self._canvas._text_items):
+            return
+        item = self._canvas._text_items[idx]
+        text = self._text_input.text().strip()
+        if text:
+            item["text"] = text
+        item["font_family"] = self._text_font_combo.currentFont().family()
+        item["font_size"] = self._text_size_slider.value()
+        item["color"] = (self._text_color.red(), self._text_color.green(), self._text_color.blue())
+        self._canvas.update()
+
+    def _text_delete_selected(self):
+        idx = self._canvas._text_active_idx
+        if idx < 0 or idx >= len(self._canvas._text_items):
+            return
+        self._canvas._text_items.pop(idx)
+        self._canvas._text_active_idx = -1
+        self._canvas.update()
+
+    def _text_commit(self):
+        """Alle Text-Overlays auf das Bild brennen."""
+        if not self._canvas._text_items or not self._original:
+            return
+        from PIL import ImageDraw, ImageFont
+        import math
+        self._push_history()
+        img = self._original.convert("RGBA")
+        for item in self._canvas._text_items:
+            font_path = _resolve_font_path(item["font_family"])
+            try:
+                font = ImageFont.truetype(font_path, item["font_size"])
+            except Exception:
+                font = ImageFont.load_default()
+            r, g, b = item["color"][:3]
+            color = (r, g, b, 255)
+            rotation = item.get("rotation", 0)
+            # Text auf transparentes Bild zeichnen
+            dummy = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+            bbox = dummy.textbbox((0, 0), item["text"], font=font)
+            tw = bbox[2] - bbox[0] + 4
+            th = bbox[3] - bbox[1] + 4
+            text_img = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+            td = ImageDraw.Draw(text_img)
+            td.text((-bbox[0] + 2, -bbox[1] + 2), item["text"], font=font, fill=color)
+            if abs(rotation) > 0.5:
+                text_img = text_img.rotate(-rotation, expand=True, resample=Image.BICUBIC)
+            # Einfügen an Position
+            px = int(item["x"])
+            py = int(item["y"])
+            img.paste(text_img, (px, py), text_img)
+        self._original = img
+        if not self._has_real_alpha():
+            self._original = self._original.convert("RGB")
+        self._canvas._text_items.clear()
+        self._canvas._text_active_idx = -1
+        self._show_original()
 
     def _ai_optimize(self):
         if not self._original:
