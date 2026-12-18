@@ -676,6 +676,7 @@ class VideoEditorScreen(QWidget):
     def load_file(self, file_path: str):
         self._ensure_event_filter()
         self._player.stop()
+        self._player.setSource(QUrl())  # Quelle zurücksetzen, damit LoadedMedia erneut feuert
         self._file_path = Path(file_path)
         # Original-Pfad und History nur beim Laden einer neuen (externen) Datei zurücksetzen
         self._original_path = self._file_path
