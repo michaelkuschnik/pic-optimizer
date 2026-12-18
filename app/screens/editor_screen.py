@@ -2154,9 +2154,13 @@ class EditorScreen(QWidget):
         self._show_original()
 
     def _setup_shortcuts(self):
-        QShortcut(QKeySequence(Qt.Key.Key_Home), self).activated.connect(
+        sc_prev = QShortcut(QKeySequence(Qt.Key.Key_Home), self)
+        sc_prev.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc_prev.activated.connect(
             lambda: self._try_navigate("prev") if self._nav_prev_btn.isEnabled() else None)
-        QShortcut(QKeySequence(Qt.Key.Key_End), self).activated.connect(
+        sc_next = QShortcut(QKeySequence(Qt.Key.Key_End), self)
+        sc_next.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc_next.activated.connect(
             lambda: self._try_navigate("next") if self._nav_next_btn.isEnabled() else None)
 
     def set_nav_state(self, has_prev: bool, has_next: bool):
