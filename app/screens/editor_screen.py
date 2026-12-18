@@ -1986,6 +1986,9 @@ class EditorScreen(QWidget):
     def _save_file(self):
         if not self._original or not self._file_path:
             return
+        # Ausstehende Anpassungen automatisch übernehmen
+        if self._adj_base is not None:
+            self._adj_commit()
         # Ausstehende Hintergrund-/Fokus-Vorschau automatisch übernehmen
         if self._focus_base is not None and self._focus_mask is not None:
             self._person_focus_apply()
