@@ -438,10 +438,13 @@ class VideoEditorScreen(QWidget):
         # Steuerleiste
         self._play_controls = self._build_play_controls()
 
-        # Video-Widget
+        # Video-Widget — schrumpft bei Platzmangel zugunsten der Controls
         self._video_widget = QVideoWidget()
         self._video_widget.setStyleSheet("background: #000;")
-        self._video_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._video_widget.setMinimumHeight(200)
+        sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        sp.setVerticalStretch(1)
+        self._video_widget.setSizePolicy(sp)
         self._player.setVideoOutput(self._video_widget)
 
         # RangeSlider — immer sichtbar (Seek + Schnitt)
@@ -455,12 +458,21 @@ class VideoEditorScreen(QWidget):
         self._trim_controls = self._build_trim_controls()
         self._trim_controls.setVisible(False)
 
+        # Unterer Bereich: feste Höhe, wird nicht vom Video verdrängt
+        bottom = QWidget()
+        bottom_layout = QVBoxLayout(bottom)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(0)
+        bottom_layout.addWidget(self._trim_controls)
+        bottom_layout.addWidget(self._range_slider)
+        bottom_sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        bottom.setSizePolicy(bottom_sp)
+
         root.addLayout(header)
         root.addWidget(toolbar)
         root.addWidget(self._play_controls)
         root.addWidget(self._video_widget, 1)
-        root.addWidget(self._trim_controls)
-        root.addWidget(self._range_slider)
+        root.addWidget(bottom)
 
     def _build_play_controls(self) -> QWidget:
         w = QWidget()
