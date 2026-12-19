@@ -458,21 +458,12 @@ class VideoEditorScreen(QWidget):
         self._trim_controls = self._build_trim_controls()
         self._trim_controls.setVisible(False)
 
-        # Unterer Bereich: feste Höhe, wird nicht vom Video verdrängt
-        bottom = QWidget()
-        bottom_layout = QVBoxLayout(bottom)
-        bottom_layout.setContentsMargins(0, 0, 0, 0)
-        bottom_layout.setSpacing(0)
-        bottom_layout.addWidget(self._trim_controls)
-        bottom_layout.addWidget(self._range_slider)
-        bottom_sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        bottom.setSizePolicy(bottom_sp)
-
         root.addLayout(header)
         root.addWidget(toolbar)
         root.addWidget(self._play_controls)
         root.addWidget(self._video_widget, 1)
-        root.addWidget(bottom)
+        root.addWidget(self._trim_controls)
+        root.addWidget(self._range_slider)
 
     def _build_play_controls(self) -> QWidget:
         w = QWidget()
@@ -787,6 +778,8 @@ class VideoEditorScreen(QWidget):
         self._trim_controls.setVisible(trim)
         self._range_slider.set_trim_mode(trim)
         self._save_btn.setEnabled(trim)
+        # Video-Höhe neu berechnen damit Controls sichtbar bleiben
+        QTimer.singleShot(50, lambda: self.resizeEvent(None))
 
     # ── Wiedergabe ────────────────────────────────────────────────────────────
 
@@ -874,7 +867,15 @@ class VideoEditorScreen(QWidget):
             self._reload_thumbnails()
 
     def resizeEvent(self, event):
-        super().resizeEvent(event)
+        if event is not None:
+            super().resizeEvent(event)
+        # Video-Höhe begrenzen: Platz für Controls unten reservieren
+        # Header(~26) + Toolbar(~34) + PlayControls(~40) + TrimControls(~50) + RangeSlider(~68) + Puffer
+        reserved = 220
+        if self._trim_controls.isVisible():
+            reserved += 50
+        max_video_h = max(200, self.height() - reserved)
+        self._video_widget.setMaximumHeight(max_video_h)
         # Thumbnails neu laden wenn sich die Breite stark ändert
         new_w = self._range_slider.width()
         if abs(new_w - getattr(self, "_last_thumb_w", 0)) > 40:
