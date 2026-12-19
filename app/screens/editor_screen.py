@@ -2410,10 +2410,11 @@ class EditorScreen(QWidget):
         old_path = str(self._file_path)
         ext = self._file_path.suffix.lower()
         img = self._original
+        exif_kw = {"exif": self._exif_bytes} if getattr(self, "_exif_bytes", b"") else {}
         if img.mode == "RGBA":
             # Kreis/Ellipse haben Transparenz → als PNG speichern
             save_path = self._file_path.with_suffix(".png")
-            img.save(str(save_path), "PNG")
+            img.save(str(save_path), "PNG", **exif_kw)
             # Alte Datei löschen wenn Extension gewechselt hat (z.B. .jpg → .png)
             if save_path != self._file_path and self._file_path.exists():
                 try:
@@ -2423,11 +2424,11 @@ class EditorScreen(QWidget):
             self._file_path = save_path
             self._file_label.setText(save_path.name)
         elif ext in (".jpg", ".jpeg"):
-            img.convert("RGB").save(str(self._file_path), "JPEG", quality=95, optimize=True)
+            img.convert("RGB").save(str(self._file_path), "JPEG", quality=95, optimize=True, **exif_kw)
         elif ext == ".png":
-            img.save(str(self._file_path), "PNG")
+            img.save(str(self._file_path), "PNG", **exif_kw)
         else:
-            img.convert("RGB").save(str(self._file_path), "JPEG", quality=95)
+            img.convert("RGB").save(str(self._file_path), "JPEG", quality=95, **exif_kw)
         self._history.clear()
         self._update_action_buttons()
         self._show_original()
@@ -2541,6 +2542,25 @@ class EditorScreen(QWidget):
             self._original_at_load = load_image(self._backup_path) if self._backup_path else self._original.copy()
         except Exception:
             self._original_at_load = self._original.copy()
+
+        # EXIF-Daten bewahren — bevorzugt aus Backup (Original hat immer EXIF)
+        self._exif_bytes = b""
+        exif_source = self._backup_path if self._backup_path and self._backup_path.exists() else self._file_path
+        try:
+            from PIL import Image as _PilImg
+            with _PilImg.open(exif_source) as _raw:
+                self._exif_bytes = _raw.info.get("exif", b"")
+                if self._exif_bytes:
+                    try:
+                        exif_obj = _raw.getexif()
+                        if 0x0112 in exif_obj:  # Orientation → 1 (bereits korrigiert)
+                            exif_obj[0x0112] = 1
+                            self._exif_bytes = exif_obj.tobytes()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
         self._original_file_path = self._file_path
         self._history.clear()
         self._fine_rotate_base = None
@@ -3059,10 +3079,11 @@ class EditorScreen(QWidget):
         else:
             save_path = self._file_path.with_stem(self._file_path.stem + "_compressed").with_suffix(ext)
         img = self._original.convert("RGBA" if pil_fmt == "PNG" else "RGB")
+        exif_kw = {"exif": self._exif_bytes} if getattr(self, "_exif_bytes", b"") else {}
         if pil_fmt == "PNG":
-            img.save(str(save_path), "PNG", optimize=True)
+            img.save(str(save_path), "PNG", optimize=True, **exif_kw)
         else:
-            img.save(str(save_path), pil_fmt, quality=quality, optimize=True)
+            img.save(str(save_path), pil_fmt, quality=quality, optimize=True, **exif_kw)
 
     # ── Hintergrund ───────────────────────────────────────────────────────────
 
