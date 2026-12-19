@@ -92,6 +92,9 @@ class RangeSlider(QWidget):
         ty  = self.LABEL_H          # Track-Y-Offset
         th  = self.TRACK_H
 
+        # Halbtransparenter Hintergrund (Overlay über Video)
+        p.fillRect(0, 0, w, self.height(), QColor(0, 0, 0, 180))
+
         in_x  = self._ms_to_x(self._in_ms)
         out_x = self._ms_to_x(self._out_ms)
 
@@ -445,24 +448,24 @@ class VideoEditorScreen(QWidget):
         # Steuerleiste
         self._play_controls = self._build_play_controls()
 
-        # Video-Widget
+        # Video-Widget + RangeSlider als Overlay am unteren Rand
         self._video_widget = QVideoWidget()
         self._video_widget.setStyleSheet("background: #000;")
         self._video_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._player.setVideoOutput(self._video_widget)
 
-        # RangeSlider — immer sichtbar (Seek + Schnitt)
         self._range_slider = RangeSlider()
         self._range_slider.in_changed.connect(self._on_range_in)
         self._range_slider.out_changed.connect(self._on_range_out)
         self._range_slider.sized.connect(self._reload_thumbnails)
         self._range_slider.seek_requested.connect(self._on_range_seek)
+        # RangeSlider ist Kind des Video-Widgets — wird in resizeEvent positioniert
+        self._range_slider.setParent(self._video_widget)
 
         root.addLayout(header)
         root.addWidget(toolbar)
         root.addWidget(self._play_controls)
         root.addWidget(self._video_widget, 1)
-        root.addWidget(self._range_slider)
 
     def _build_play_controls(self) -> QWidget:
         w = QWidget()
@@ -873,17 +876,26 @@ class VideoEditorScreen(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        QTimer.singleShot(0, self._position_range_slider)
         # Nach erstem sized-Signal: bei Folgebesuchen Thumbnails neu laden
         if self._file_path and self._range_slider._sized:
             self._reload_thumbnails()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._position_range_slider()
         # Thumbnails neu laden wenn sich die Breite stark ändert
         new_w = self._range_slider.width()
         if abs(new_w - getattr(self, "_last_thumb_w", 0)) > 40:
             self._last_thumb_w = new_w
             QTimer.singleShot(300, self._reload_thumbnails)
+
+    def _position_range_slider(self):
+        """Positioniert den RangeSlider am unteren Rand des Video-Widgets."""
+        vw = self._video_widget
+        slider_h = self._range_slider.sizeHint().height()
+        self._range_slider.setGeometry(0, vw.height() - slider_h, vw.width(), slider_h)
+        self._range_slider.raise_()
 
     def _on_state_changed(self, state):
         playing = state == QMediaPlayer.PlaybackState.PlayingState
