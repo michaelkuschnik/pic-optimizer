@@ -445,17 +445,11 @@ class VideoEditorScreen(QWidget):
         # Steuerleiste
         self._play_controls = self._build_play_controls()
 
-        # Video-Widget in Container — Container kann schrumpfen, Video wird geclippt
+        # Video-Widget
         self._video_widget = QVideoWidget()
         self._video_widget.setStyleSheet("background: #000;")
+        self._video_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._player.setVideoOutput(self._video_widget)
-
-        video_container = QWidget()
-        video_container.setStyleSheet("background: #000;")
-        video_container.setMinimumHeight(0)
-        vc_layout = QVBoxLayout(video_container)
-        vc_layout.setContentsMargins(0, 0, 0, 0)
-        vc_layout.addWidget(self._video_widget)
 
         # RangeSlider — immer sichtbar (Seek + Schnitt)
         self._range_slider = RangeSlider()
@@ -464,15 +458,10 @@ class VideoEditorScreen(QWidget):
         self._range_slider.sized.connect(self._reload_thumbnails)
         self._range_slider.seek_requested.connect(self._on_range_seek)
 
-        # Schnitt-Panel (IN/OUT-Felder + Optionen, ohne Slider)
-        self._trim_controls = self._build_trim_controls()
-        self._trim_controls.setVisible(False)
-
         root.addLayout(header)
         root.addWidget(toolbar)
         root.addWidget(self._play_controls)
-        root.addWidget(video_container, 1)
-        root.addWidget(self._trim_controls)
+        root.addWidget(self._video_widget, 1)
         root.addWidget(self._range_slider)
 
     def _build_play_controls(self) -> QWidget:
@@ -603,108 +592,116 @@ class VideoEditorScreen(QWidget):
         controls.addSpacing(4)
         controls.addWidget(fs_btn)
 
-        layout.addLayout(controls)
-        return w
-
-    def _build_trim_controls(self) -> QWidget:
-        w = QWidget()
-        w.setStyleSheet("background: #1e2d3d; border-top: 2px solid #3498db;")
-        root = QVBoxLayout(w)
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(6)
-
+        # ── Trim-Zeile (nur sichtbar im Schnitt-Modus) ──────────────────────
         field_style = (
             "QLineEdit { background: #2c3e50; color: #ecf0f1; border: 1px solid #34495e;"
-            "  border-radius: 4px; padding: 2px 6px; font-size: 12px; font-family: monospace; }"
+            "  border-radius: 4px; padding: 1px 4px; font-size: 11px; font-family: monospace; }"
             "QLineEdit:focus { border-color: #3498db; }"
         )
-        btn_style = (
-            "QPushButton { background: #2c3e50; color: #ecf0f1; border-radius: 4px;"
-            "  padding: 3px 10px; font-size: 12px; }"
+        trim_btn_style = (
+            "QPushButton { background: #2c3e50; color: #ecf0f1; border-radius: 3px;"
+            "  padding: 1px 6px; font-size: 11px; }"
             "QPushButton:hover { background: #34495e; }"
         )
-        lbl_style = "color: #95a5a6; font-size: 12px;"
 
-        # ── Zeile 1: IN / OUT Felder ──────────────────────────────────────────
-        row1 = QHBoxLayout()
-        row1.setSpacing(6)
+        self._trim_row = QHBoxLayout()
+        self._trim_row.setSpacing(4)
+        self._trim_widgets = []  # Für show/hide
 
-        row1.addWidget(_lbl("IN:", "color: #2ecc71; font-size: 12px; font-weight: bold;"))
+        for text, style, attr in [
+            ("IN:", "color: #2ecc71; font-size: 11px; font-weight: bold;", None),
+        ]:
+            lbl = _lbl(text, style)
+            self._trim_row.addWidget(lbl)
+            self._trim_widgets.append(lbl)
+
         self._in_field = QLineEdit("0:00.000")
-        self._in_field.setFixedWidth(90)
-        self._in_field.setToolTip("Startpunkt (m:ss.mmm) — Enter zum Übernehmen")
+        self._in_field.setFixedWidth(76)
+        self._in_field.setFixedHeight(22)
         self._in_field.setStyleSheet(field_style)
         self._in_field.returnPressed.connect(self._on_in_field_entered)
-        row1.addWidget(self._in_field)
+        self._trim_row.addWidget(self._in_field)
+        self._trim_widgets.append(self._in_field)
 
-        btn_set_in = QPushButton("▶| Hier")
-        btn_set_in.setToolTip("Aktuelle Position als Startpunkt setzen")
-        btn_set_in.setStyleSheet(btn_style)
+        btn_set_in = QPushButton("▶|")
+        btn_set_in.setFixedHeight(22)
+        btn_set_in.setToolTip("Aktuelle Position als IN setzen")
+        btn_set_in.setStyleSheet(trim_btn_style)
         btn_set_in.clicked.connect(self._set_trim_start)
-        row1.addWidget(btn_set_in)
+        self._trim_row.addWidget(btn_set_in)
+        self._trim_widgets.append(btn_set_in)
 
-        row1.addSpacing(16)
+        out_lbl = _lbl("OUT:", "color: #e74c3c; font-size: 11px; font-weight: bold;")
+        self._trim_row.addWidget(out_lbl)
+        self._trim_widgets.append(out_lbl)
 
-        row1.addWidget(_lbl("OUT:", "color: #e74c3c; font-size: 12px; font-weight: bold;"))
         self._out_field = QLineEdit("0:00.000")
-        self._out_field.setFixedWidth(90)
-        self._out_field.setToolTip("Endpunkt (m:ss.mmm) — Enter zum Übernehmen")
+        self._out_field.setFixedWidth(76)
+        self._out_field.setFixedHeight(22)
         self._out_field.setStyleSheet(field_style)
         self._out_field.returnPressed.connect(self._on_out_field_entered)
-        row1.addWidget(self._out_field)
+        self._trim_row.addWidget(self._out_field)
+        self._trim_widgets.append(self._out_field)
 
-        btn_set_out = QPushButton("|◀ Hier")
-        btn_set_out.setToolTip("Aktuelle Position als Endpunkt setzen")
-        btn_set_out.setStyleSheet(btn_style)
+        btn_set_out = QPushButton("|◀")
+        btn_set_out.setFixedHeight(22)
+        btn_set_out.setToolTip("Aktuelle Position als OUT setzen")
+        btn_set_out.setStyleSheet(trim_btn_style)
         btn_set_out.clicked.connect(self._set_trim_end)
-        row1.addWidget(btn_set_out)
+        self._trim_row.addWidget(btn_set_out)
+        self._trim_widgets.append(btn_set_out)
 
-        row1.addSpacing(12)
+        self._trim_row.addSpacing(6)
 
-        self._remove_btn = QPushButton("Mittelteil entfernen")
+        self._remove_btn = QPushButton("Entfernen")
         self._remove_btn.setCheckable(True)
-        self._remove_btn.setToolTip(
-            "Bereich zwischen IN und OUT entfernen und die Teile davor/danach zusammenfügen"
-        )
+        self._remove_btn.setFixedHeight(22)
+        self._remove_btn.setToolTip("Bereich zwischen IN/OUT entfernen")
         self._remove_btn.setStyleSheet(
-            "QPushButton { background: #2c3e50; color: #ecf0f1; border-radius: 4px;"
-            "  padding: 3px 8px; font-size: 12px; }"
+            "QPushButton { background: #2c3e50; color: #ecf0f1; border-radius: 3px;"
+            "  padding: 1px 6px; font-size: 11px; }"
             "QPushButton:hover { background: #34495e; }"
             "QPushButton:checked { background: #e67e22; color: white; }"
         )
         self._remove_btn.toggled.connect(self._on_remove_mode_toggled)
-        row1.addWidget(self._remove_btn)
-
-        row1.addSpacing(8)
+        self._trim_row.addWidget(self._remove_btn)
+        self._trim_widgets.append(self._remove_btn)
 
         self._mode_group = QButtonGroup(self)
         self._rb_lossless = QRadioButton("Verlustfrei")
         self._rb_exact    = QRadioButton("Framegenau")
         self._rb_lossless.setChecked(True)
         for rb in (self._rb_lossless, self._rb_exact):
-            rb.setStyleSheet("color: #ecf0f1; font-size: 12px;")
+            rb.setStyleSheet("color: #ecf0f1; font-size: 11px;")
             self._mode_group.addButton(rb)
-            row1.addWidget(rb)
+            self._trim_row.addWidget(rb)
+            self._trim_widgets.append(rb)
 
-        row1.addStretch()
+        self._trim_row.addStretch()
 
         self._dur_lbl = QLabel("Dauer: –")
-        self._dur_lbl.setStyleSheet(lbl_style)
-        row1.addWidget(self._dur_lbl)
-
-        row1.addSpacing(8)
+        self._dur_lbl.setStyleSheet("color: #95a5a6; font-size: 11px;")
+        self._trim_row.addWidget(self._dur_lbl)
+        self._trim_widgets.append(self._dur_lbl)
 
         self._cut_btn = QPushButton("✂ Schneiden")
+        self._cut_btn.setFixedHeight(22)
         self._cut_btn.setStyleSheet(
-            "QPushButton { background: #2c3e50; color: #ecf0f1; border-radius: 4px;"
-            "  padding: 3px 10px; font-size: 12px; }"
+            "QPushButton { background: #2c3e50; color: #ecf0f1; border-radius: 3px;"
+            "  padding: 1px 8px; font-size: 11px; }"
             "QPushButton:hover { background: #34495e; }"
             "QPushButton:disabled { background: #555; color: #999; }"
         )
         self._cut_btn.clicked.connect(self._do_trim)
-        row1.addWidget(self._cut_btn)
+        self._trim_row.addWidget(self._cut_btn)
+        self._trim_widgets.append(self._cut_btn)
 
-        root.addLayout(row1)
+        # Trim-Widgets initial verstecken
+        for tw in self._trim_widgets:
+            tw.setVisible(False)
+
+        layout.addLayout(controls)
+        layout.addLayout(self._trim_row)
         return w
 
     # ── Öffentliche API ───────────────────────────────────────────────────────
@@ -790,7 +787,8 @@ class VideoEditorScreen(QWidget):
             if key == "abspielen":
                 self._player.play()
         trim = key == "schneiden" and checked
-        self._trim_controls.setVisible(trim)
+        for tw in self._trim_widgets:
+            tw.setVisible(trim)
         self._range_slider.set_trim_mode(trim)
         self._save_btn.setEnabled(trim)
 
