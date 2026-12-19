@@ -2640,9 +2640,26 @@ class EditorScreen(QWidget):
                 action.setChecked(False)
         if key != "freistellen":
             self._deactivate_paint_brushes()
-        if key == "zuschneiden" and not checked:
-            self._canvas.clear_crop_overlay()
-            self._crop_apply_btn.setEnabled(False)
+        if key == "zuschneiden":
+            if checked:
+                # Rechteck als Standard vorwählen
+                self._canvas.set_crop_shape(ImageCanvas.SHAPE_RECT)
+                _inactive = (
+                    "QPushButton {{ background: {bg}; color: white; border-radius: 6px;"
+                    "  padding: 6px 10px; font-size: 12px; }}"
+                    "QPushButton:hover {{ background: {hover}; }}"
+                )
+                _shape_inactive = _inactive.format(bg="#34495e", hover="#4a6a8a")
+                _shape_active = _inactive.format(bg="#27ae60", hover="#1e8449")
+                for b in (self._btn_circle, self._btn_ellipse, self._btn_freehand):
+                    b.setChecked(False)
+                    b.setStyleSheet(_shape_inactive)
+                self._btn_rect.setChecked(True)
+                self._btn_rect.setStyleSheet(_shape_active)
+                self._hint_label.setText("Rechteck im Bild aufziehen")
+            else:
+                self._canvas.clear_crop_overlay()
+                self._crop_apply_btn.setEnabled(False)
         if key == "entzerren":
             self._canvas.reset_quad_points()
             self._quad_img_points = []
