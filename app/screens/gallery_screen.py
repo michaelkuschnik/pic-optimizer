@@ -545,8 +545,12 @@ class GalleryScreen(QWidget):
                 new = Path(new_path)
                 self._schedule_thumbnail(row, new)
                 self._schedule_date(row, new)
-                # Dateiliste aktualisieren, damit Navigation den neuen Pfad kennt
-                self._files[row] = new
+                # Dateiliste aktualisieren (nach Sortierung ≠ Model-Row-Index)
+                old = Path(old_path)
+                for i, f in enumerate(self._files):
+                    if f == old:
+                        self._files[i] = new
+                        break
                 break
 
     def remove_file(self, file_path: str):
@@ -555,8 +559,12 @@ class GalleryScreen(QWidget):
             item = self._model.item(row)
             if item and item.data(Qt.ItemDataRole.UserRole) == file_path:
                 self._model.removeRow(row)
-                if row < len(self._files):
-                    self._files.pop(row)
+                # In _files nach Pfad suchen (nach Sortierung ≠ Model-Row-Index)
+                target = Path(file_path)
+                for i, f in enumerate(self._files):
+                    if f == target:
+                        self._files.pop(i)
+                        break
                 self._count_label.setText(f"{len(self._files)} Dateien")
                 break
 
