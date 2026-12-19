@@ -15,17 +15,9 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
 
-        self._setup_menu()
         self._setup_screens()
 
-    def _setup_menu(self):
-        menubar = self.menuBar()
-        help_menu = menubar.addMenu("Hilfe")
-        
-        action_manual = help_menu.addAction("Anleitung")
-        action_manual.triggered.connect(self._show_help)
-        
-    def _show_help(self):
+    def show_help(self):
         from app.screens.help_dialog import HelpDialog
         dlg = HelpDialog(self)
         dlg.exec()

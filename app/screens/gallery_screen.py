@@ -336,6 +336,17 @@ class GalleryScreen(QWidget):
         header.addSpacing(4)
         header.addWidget(refresh_btn)
         header.addSpacing(4)
+
+        help_btn = QPushButton("?")
+        help_btn.setFixedSize(32, 32)
+        help_btn.setToolTip("Anleitung")
+        help_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #7f8c8d; border-radius: 16px;"
+            "  font-size: 14px; font-weight: bold; }"
+            "QPushButton:hover { background: #3498db; color: white; }"
+        )
+        help_btn.clicked.connect(self._show_help)
+        header.addWidget(help_btn)
         header.addWidget(close_btn)
 
         # Grid-Ansicht
@@ -361,6 +372,11 @@ class GalleryScreen(QWidget):
     @property
     def files(self) -> list:
         return self._files
+
+    def _show_help(self):
+        main = self.window()
+        if hasattr(main, "show_help"):
+            main.show_help()
 
     def _refresh(self):
         if self._files:

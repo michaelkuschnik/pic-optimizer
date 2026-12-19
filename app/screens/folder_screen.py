@@ -70,6 +70,15 @@ class FolderScreen(QWidget):
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setStyleSheet("color: #b0b0b0; font-size: 12px;")
 
+        help_btn = QPushButton("? Anleitung")
+        help_btn.setFixedSize(120, 32)
+        help_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #7f8c8d;"
+            "  border: 1px solid #bbb; border-radius: 6px; font-size: 12px; }"
+            "QPushButton:hover { background: #3498db; color: white; border-color: #3498db; }"
+        )
+        help_btn.clicked.connect(self._show_help)
+
         last_row = QHBoxLayout()
         last_row.addStretch()
         last_row.addWidget(self._btn_last)
@@ -79,6 +88,11 @@ class FolderScreen(QWidget):
         btn_row.addStretch()
         btn_row.addWidget(btn)
         btn_row.addStretch()
+
+        help_row = QHBoxLayout()
+        help_row.addStretch()
+        help_row.addWidget(help_btn)
+        help_row.addStretch()
 
         layout.addStretch()
         layout.addWidget(title)
@@ -90,6 +104,8 @@ class FolderScreen(QWidget):
         layout.addLayout(btn_row)
         layout.addSpacing(8)
         layout.addWidget(hint)
+        layout.addSpacing(12)
+        layout.addLayout(help_row)
         layout.addStretch()
 
     def set_last_folder(self, folder_path: str):
@@ -107,6 +123,11 @@ class FolderScreen(QWidget):
     def _open_last_folder(self):
         if self._last_folder:
             self.folder_selected.emit(self._last_folder)
+
+    def _show_help(self):
+        main = self.window()
+        if hasattr(main, "show_help"):
+            main.show_help()
 
     def _choose_folder(self):
         from pathlib import Path

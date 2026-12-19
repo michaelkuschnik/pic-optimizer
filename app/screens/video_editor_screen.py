@@ -3,7 +3,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QToolBar, QSizePolicy, QSlider, QMessageBox, QComboBox,
-    QLineEdit, QRadioButton, QButtonGroup, QScrollArea,
+    QLineEdit, QRadioButton, QButtonGroup,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QUrl, QTimer, QRect, QObject, QThreadPool, QRunnable
 from PyQt6.QtGui import QAction, QPainter, QColor, QFont, QPixmap, QShortcut, QKeySequence
@@ -310,18 +310,7 @@ class VideoEditorScreen(QWidget):
     # ── UI-Aufbau ─────────────────────────────────────────────────────────────
 
     def _build_ui(self):
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setStyleSheet("QScrollArea { background: #000; }")
-        self._scroll = scroll
-
-        container = QWidget()
-        root = QVBoxLayout(container)
+        root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
@@ -414,6 +403,12 @@ class VideoEditorScreen(QWidget):
             "QPushButton:disabled { background: #555; color: #999; }"
         )
 
+        help_btn = QPushButton("?")
+        help_btn.setFixedSize(20, 20)
+        help_btn.setToolTip("Anleitung")
+        help_btn.setStyleSheet(_hdr_style)
+        help_btn.clicked.connect(self._show_help)
+
         header.addWidget(self._file_label)
         header.addStretch()
         header.addWidget(self._restore_btn)
@@ -425,6 +420,7 @@ class VideoEditorScreen(QWidget):
         header.addWidget(self._nav_prev_btn)
         header.addWidget(self._nav_next_btn)
         header.addSpacing(8)
+        header.addWidget(help_btn)
         header.addWidget(close_btn)
 
         # Toolbar
@@ -449,11 +445,11 @@ class VideoEditorScreen(QWidget):
         # Steuerleiste
         self._play_controls = self._build_play_controls()
 
-        # Video-Widget
+        # Video-Widget — Ignored-Policy: Qt darf es kleiner als Inhalt machen
         self._video_widget = QVideoWidget()
         self._video_widget.setStyleSheet("background: #000;")
-        self._video_widget.setMinimumHeight(300)
-        self._video_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._video_widget.setMinimumHeight(150)
+        self._video_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self._player.setVideoOutput(self._video_widget)
 
         # RangeSlider — immer sichtbar (Seek + Schnitt)
@@ -473,9 +469,6 @@ class VideoEditorScreen(QWidget):
         root.addWidget(self._video_widget, 1)
         root.addWidget(self._trim_controls)
         root.addWidget(self._range_slider)
-
-        scroll.setWidget(container)
-        outer.addWidget(scroll)
 
     def _build_play_controls(self) -> QWidget:
         w = QWidget()
@@ -756,6 +749,11 @@ class VideoEditorScreen(QWidget):
                 self._try_navigate("next")
                 return True
         return super().eventFilter(obj, event)
+
+    def _show_help(self):
+        main = self.window()
+        if hasattr(main, "show_help"):
+            main.show_help()
 
     def set_nav_state(self, has_prev: bool, has_next: bool):
         self._nav_prev_btn.setEnabled(has_prev)

@@ -1429,6 +1429,18 @@ class EditorScreen(QWidget):
         header.addWidget(self._nav_prev_btn)
         header.addWidget(self._nav_next_btn)
         header.addSpacing(4)
+
+        _hdr_btn_style = (
+            "QPushButton { background: #34495e; color: white; border-radius: 4px;"
+            "  padding: 2px 10px; font-size: 12px; }"
+            "QPushButton:hover:enabled { background: #2c3e50; }"
+        )
+        help_btn = QPushButton("?")
+        help_btn.setFixedSize(20, 20)
+        help_btn.setToolTip("Anleitung")
+        help_btn.setStyleSheet(_hdr_btn_style)
+        help_btn.clicked.connect(self._show_help)
+        header.addWidget(help_btn)
         header.addWidget(close_btn)
 
         # ── Menüleiste ────────────────────────────────────────────────────────
@@ -2629,6 +2641,11 @@ class EditorScreen(QWidget):
         """Aktiviert/deaktiviert die Prev/Next-Buttons."""
         self._nav_prev_btn.setEnabled(has_prev)
         self._nav_next_btn.setEnabled(has_next)
+
+    def _show_help(self):
+        main = self.window()
+        if hasattr(main, "show_help"):
+            main.show_help()
 
     def _try_navigate(self, direction: str):
         """Prüft auf ungespeicherte Änderungen, fragt ggf. nach und navigiert dann."""
