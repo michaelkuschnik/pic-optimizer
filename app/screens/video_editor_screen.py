@@ -459,8 +459,8 @@ class VideoEditorScreen(QWidget):
         root.addWidget(toolbar)
         root.addWidget(self._play_controls)
         root.addWidget(self._video_widget, 1)
-        root.addWidget(self._range_slider)
         root.addWidget(self._trim_controls)
+        root.addWidget(self._range_slider)
 
     def _build_play_controls(self) -> QWidget:
         w = QWidget()
