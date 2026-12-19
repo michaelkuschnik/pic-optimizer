@@ -251,7 +251,7 @@ class GalleryScreen(QWidget):
         self._model    = QStandardItemModel()
         self._pool     = QThreadPool.globalInstance()
         self._delegate = _ThumbDelegate()
-        self._sort_by_date = False  # False = Name, True = Datum
+        self._sort_by_date = True  # False = Name, True = Datum
         self._build_ui()
 
     def _build_ui(self):
@@ -279,7 +279,7 @@ class GalleryScreen(QWidget):
             "QPushButton:hover { background: #bdc3c7; }"
         )
 
-        self._sort_btn = QPushButton("🔤 Name")
+        self._sort_btn = QPushButton("📅 Datum")
         self._sort_btn.setFixedHeight(28)
         self._sort_btn.setToolTip("Sortierung umschalten: Name / Aufnahmedatum")
         self._sort_btn.clicked.connect(self._toggle_sort)
@@ -387,6 +387,9 @@ class GalleryScreen(QWidget):
             item.setSizeHint(QSize(CELL_SIZE, THUMB_SIZE + LABEL_H + 8))
             self._model.appendRow(item)
 
+        # Zähler für ausstehende Datumsabfragen (für initiale Datumssortierung)
+        self._dates_pending = len(files)
+
         # Sichtbare Thumbnails zuerst laden (~30 im Viewport), Rest verzögert
         visible_count = min(len(files), 30)
         for i in range(visible_count):
@@ -428,6 +431,10 @@ class GalleryScreen(QWidget):
             # Neu zeichnen damit Datum sofort erscheint wenn Datum-Modus aktiv
             idx = self._model.index(index, 0)
             self._list_view.update(idx)
+        # Nach Datumssortierung sortieren sobald alle Daten geladen
+        self._dates_pending = getattr(self, '_dates_pending', 1) - 1
+        if self._dates_pending <= 0 and self._sort_by_date:
+            self._sort_by_date_now()
 
     def _toggle_mode(self):
         if self._delegate.mode == _ThumbDelegate.MODE_NAME:
