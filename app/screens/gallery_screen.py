@@ -27,7 +27,10 @@ class _DateWorker(QRunnable):
         self._path   = path
 
     def run(self):
-        date_str = _read_date(self._path)
+        try:
+            date_str = _read_date(self._path)
+        except Exception:
+            date_str = ""
         self.signals.ready.emit(self._index, date_str)
 
 
@@ -253,6 +256,7 @@ class GalleryScreen(QWidget):
         self._delegate = _ThumbDelegate()
         self._sort_by_date = True  # False = Name, True = Datum
         self._generation = 0      # Zähler: stale Worker-Ergebnisse ignorieren
+        self._active_workers = []  # Referenzen halten bis Signal verarbeitet
         self._build_ui()
 
     def _build_ui(self):
@@ -364,6 +368,8 @@ class GalleryScreen(QWidget):
             self.load_folder(str(folder))
 
     def load_folder(self, folder_path: str):
+        self._generation += 1  # Alte Worker invalidieren
+        self._active_workers.clear()  # Alte Worker-Referenzen freigeben
         self._model.clear()
         self._files = []
 
@@ -390,6 +396,7 @@ class GalleryScreen(QWidget):
 
         # Zähler für ausstehende Datumsabfragen (für initiale Datumssortierung)
         self._dates_pending = len(files)
+        self._sort_gen = self._generation  # Generation für die diese Sortierung gilt
 
         # Sichtbare Thumbnails zuerst laden (~30 im Viewport), Rest verzögert
         visible_count = min(len(files), 30)
@@ -399,6 +406,11 @@ class GalleryScreen(QWidget):
         if len(files) > visible_count:
             self._pending_batch = list(range(visible_count, len(files)))
             QTimer.singleShot(100, self._schedule_remaining_batch)
+
+        # Sicherheits-Fallback: Falls nicht alle Date-Worker antworten
+        if self._sort_by_date and len(files) > 0:
+            timeout_ms = max(5000, len(files) * 100)  # Min. 5s, 100ms pro Datei
+            QTimer.singleShot(timeout_ms, self._fallback_sort)
 
     def _schedule_remaining_batch(self):
         """Lädt Thumbnails für Dateien außerhalb des sichtbaren Bereichs."""
@@ -419,7 +431,9 @@ class GalleryScreen(QWidget):
     def _schedule_date(self, index: int, path: Path):
         gen = self._generation
         worker = _DateWorker(index, path)
-        worker.signals.ready.connect(lambda i, d, g=gen: self._on_date_ready(i, d, g))
+        worker.setAutoDelete(False)  # Python-seitig GC verhindern
+        self._active_workers.append(worker)
+        worker.signals.ready.connect(lambda i, d, g=gen, w=worker: self._on_date_ready(i, d, g, w))
         self._pool.start(worker)
 
     def _on_thumbnail_ready(self, index: int, pixmap: QPixmap, gen: int):
@@ -429,22 +443,39 @@ class GalleryScreen(QWidget):
         if item:
             item.setIcon(QIcon(pixmap))
 
-    def _on_date_ready(self, index: int, date_str: str, gen: int):
+    def _on_date_ready(self, index: int, date_str: str, gen: int, worker=None):
+        # Worker-Referenz freigeben
+        if worker and worker in self._active_workers:
+            self._active_workers.remove(worker)
         if gen != self._generation:
-            return  # Stale — Model wurde zwischenzeitlich neu aufgebaut
+            return  # Stale — komplett ignorieren
         item = self._model.item(index)
         if item:
             item.setData(date_str, DATE_ROLE)
             idx = self._model.index(index, 0)
             self._list_view.update(idx)
         # Initiale Datumssortierung nur einmal auslösen
-        if hasattr(self, '_dates_pending') and self._dates_pending > 0:
+        if self._dates_pending > 0:
             self._dates_pending -= 1
             if self._dates_pending == 0 and self._sort_by_date:
                 self._sort_by_date_now()
                 # Thumbnails für die neue Reihenfolge laden
                 for i, f in enumerate(self._files):
                     self._schedule_thumbnail(i, f)
+
+    def _fallback_sort(self):
+        """Sicherheits-Fallback: Sortiert nach Datum falls der reguläre Sort nie feuerte."""
+        if not hasattr(self, '_sort_gen'):
+            return
+        # Nur ausführen wenn die Generation noch passt (kein neuer load_folder dazwischen)
+        if self._sort_gen != self._generation:
+            return
+        # Nur wenn noch Dates ausstehen (regulärer Sort hat nicht gefeuert)
+        if self._dates_pending > 0 and self._sort_by_date:
+            self._dates_pending = 0  # Zähler zurücksetzen
+            self._sort_by_date_now()
+            for i, f in enumerate(self._files):
+                self._schedule_thumbnail(i, f)
 
     def _toggle_mode(self):
         if self._delegate.mode == _ThumbDelegate.MODE_NAME:
@@ -464,9 +495,8 @@ class GalleryScreen(QWidget):
             self._sort_btn.setText("🔤 Name")
             self._sort_by_name_now()
 
-    def _sort_by_name_now(self):
-        """Sortiert die Galerie alphabetisch nach Dateiname."""
-        # Daten aus Model sammeln
+    def _collect_model_data(self):
+        """Sammelt alle Daten aus dem aktuellen Model."""
         items_data = []
         for row in range(self._model.rowCount()):
             item = self._model.item(row)
@@ -478,22 +508,17 @@ class GalleryScreen(QWidget):
                     "text": item.text(),
                     "size": item.sizeHint(),
                 })
+        return items_data
+
+    def _sort_by_name_now(self):
+        """Sortiert die Galerie alphabetisch nach Dateiname."""
+        items_data = self._collect_model_data()
         items_data.sort(key=lambda d: Path(d["path"]).name.lower())
         self._rebuild_model(items_data)
 
     def _sort_by_date_now(self):
         """Sortiert die Galerie nach Aufnahmedatum (älteste zuerst)."""
-        items_data = []
-        for row in range(self._model.rowCount()):
-            item = self._model.item(row)
-            if item:
-                items_data.append({
-                    "path": item.data(Qt.ItemDataRole.UserRole),
-                    "icon": item.icon(),
-                    "date": item.data(DATE_ROLE) or "",
-                    "text": item.text(),
-                    "size": item.sizeHint(),
-                })
+        items_data = self._collect_model_data()
 
         def _date_sort_key(d):
             # Format "dd.mm.yyyy" → "yyyy.mm.dd" für korrekte Sortierung
