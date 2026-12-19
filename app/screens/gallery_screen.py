@@ -545,6 +545,8 @@ class GalleryScreen(QWidget):
                 new = Path(new_path)
                 self._schedule_thumbnail(row, new)
                 self._schedule_date(row, new)
+                # Dateiliste aktualisieren, damit Navigation den neuen Pfad kennt
+                self._files[row] = new
                 break
 
     def remove_file(self, file_path: str):

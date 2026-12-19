@@ -58,6 +58,7 @@ class MainWindow(QMainWindow):
 
         self.editor_screen.back_requested.connect(self._show_gallery)
         self.editor_screen.image_saved.connect(self.gallery_screen.refresh_item)
+        self.editor_screen.image_saved.connect(self._on_image_saved)
         self.editor_screen.image_deleted.connect(self._on_editor_delete)
         self.editor_screen.nav_prev_requested.connect(self._nav_prev)
         self.editor_screen.nav_next_requested.connect(self._nav_next)
@@ -127,6 +128,12 @@ class MainWindow(QMainWindow):
             return
         if idx < len(files) - 1:
             self._open_file(str(files[idx + 1]))
+
+    def _on_image_saved(self, old_path: str, new_path: str):
+        """Aktualisiert den Editor-Pfad nach Speichern (z.B. jpg→png bei Kreis-Zuschnitt)."""
+        if old_path == self._current_editor_path:
+            self._current_editor_path = new_path
+            self._update_nav_state()
 
     def _on_editor_delete(self, deleted_path: str):
         """Nach Löschen im Editor: Galerie aktualisieren, nächstes Bild oder zurück."""
