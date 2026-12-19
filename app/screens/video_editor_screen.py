@@ -445,11 +445,17 @@ class VideoEditorScreen(QWidget):
         # Steuerleiste
         self._play_controls = self._build_play_controls()
 
-        # Video-Widget — minimumHeight=0 damit Qt es zugunsten der Controls schrumpfen darf
+        # Video-Widget in Container — Container kann schrumpfen, Video wird geclippt
         self._video_widget = QVideoWidget()
         self._video_widget.setStyleSheet("background: #000;")
-        self._video_widget.setMinimumHeight(0)
         self._player.setVideoOutput(self._video_widget)
+
+        video_container = QWidget()
+        video_container.setStyleSheet("background: #000;")
+        video_container.setMinimumHeight(0)
+        vc_layout = QVBoxLayout(video_container)
+        vc_layout.setContentsMargins(0, 0, 0, 0)
+        vc_layout.addWidget(self._video_widget)
 
         # RangeSlider — immer sichtbar (Seek + Schnitt)
         self._range_slider = RangeSlider()
@@ -465,7 +471,7 @@ class VideoEditorScreen(QWidget):
         root.addLayout(header)
         root.addWidget(toolbar)
         root.addWidget(self._play_controls)
-        root.addWidget(self._video_widget, 1)
+        root.addWidget(video_container, 1)
         root.addWidget(self._trim_controls)
         root.addWidget(self._range_slider)
 
