@@ -448,13 +448,12 @@ class VideoEditorScreen(QWidget):
         # Steuerleiste
         self._play_controls = self._build_play_controls()
 
-        # Video-Widget — Maximalhöhe begrenzt, skaliert proportional
+        # Video-Widget
         self._video_widget = QVideoWidget()
         self._video_widget.setStyleSheet("background: #000;")
-        self._video_widget.setMaximumHeight(420)
         self._player.setVideoOutput(self._video_widget)
 
-        # RangeSlider — unter dem Video
+        # RangeSlider — über dem Video, damit er nie verdeckt wird
         self._range_slider = RangeSlider()
         self._range_slider.in_changed.connect(self._on_range_in)
         self._range_slider.out_changed.connect(self._on_range_out)
@@ -464,8 +463,8 @@ class VideoEditorScreen(QWidget):
         root.addLayout(header)
         root.addWidget(toolbar)
         root.addWidget(self._play_controls)
-        root.addWidget(self._video_widget, 1)
         root.addWidget(self._range_slider)
+        root.addWidget(self._video_widget, 1)
 
     def _build_play_controls(self) -> QWidget:
         w = QWidget()
