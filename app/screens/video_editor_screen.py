@@ -3,7 +3,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QToolBar, QSizePolicy, QSlider, QMessageBox, QComboBox,
-    QLineEdit, QRadioButton, QButtonGroup,
+    QLineEdit, QRadioButton, QButtonGroup, QScrollArea,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QUrl, QTimer, QRect, QObject, QThreadPool, QRunnable
 from PyQt6.QtGui import QAction, QPainter, QColor, QFont, QPixmap, QShortcut, QKeySequence
@@ -310,7 +310,18 @@ class VideoEditorScreen(QWidget):
     # ── UI-Aufbau ─────────────────────────────────────────────────────────────
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: #000; }")
+        self._scroll = scroll
+
+        container = QWidget()
+        root = QVBoxLayout(container)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
@@ -438,13 +449,11 @@ class VideoEditorScreen(QWidget):
         # Steuerleiste
         self._play_controls = self._build_play_controls()
 
-        # Video-Widget — schrumpft bei Platzmangel zugunsten der Controls
+        # Video-Widget
         self._video_widget = QVideoWidget()
         self._video_widget.setStyleSheet("background: #000;")
-        self._video_widget.setMinimumHeight(200)
-        sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        sp.setVerticalStretch(1)
-        self._video_widget.setSizePolicy(sp)
+        self._video_widget.setMinimumHeight(300)
+        self._video_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._player.setVideoOutput(self._video_widget)
 
         # RangeSlider — immer sichtbar (Seek + Schnitt)
@@ -464,6 +473,9 @@ class VideoEditorScreen(QWidget):
         root.addWidget(self._video_widget, 1)
         root.addWidget(self._trim_controls)
         root.addWidget(self._range_slider)
+
+        scroll.setWidget(container)
+        outer.addWidget(scroll)
 
     def _build_play_controls(self) -> QWidget:
         w = QWidget()
@@ -778,8 +790,6 @@ class VideoEditorScreen(QWidget):
         self._trim_controls.setVisible(trim)
         self._range_slider.set_trim_mode(trim)
         self._save_btn.setEnabled(trim)
-        # Video-Höhe neu berechnen damit Controls sichtbar bleiben
-        QTimer.singleShot(50, lambda: self.resizeEvent(None))
 
     # ── Wiedergabe ────────────────────────────────────────────────────────────
 
@@ -867,15 +877,7 @@ class VideoEditorScreen(QWidget):
             self._reload_thumbnails()
 
     def resizeEvent(self, event):
-        if event is not None:
-            super().resizeEvent(event)
-        # Video-Höhe begrenzen: Platz für Controls unten reservieren
-        # Header(~26) + Toolbar(~34) + PlayControls(~40) + TrimControls(~50) + RangeSlider(~68) + Puffer
-        reserved = 220
-        if self._trim_controls.isVisible():
-            reserved += 50
-        max_video_h = max(200, self.height() - reserved)
-        self._video_widget.setMaximumHeight(max_video_h)
+        super().resizeEvent(event)
         # Thumbnails neu laden wenn sich die Breite stark ändert
         new_w = self._range_slider.width()
         if abs(new_w - getattr(self, "_last_thumb_w", 0)) > 40:
