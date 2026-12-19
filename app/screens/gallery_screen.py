@@ -442,6 +442,9 @@ class GalleryScreen(QWidget):
             self._dates_pending -= 1
             if self._dates_pending == 0 and self._sort_by_date:
                 self._sort_by_date_now()
+                # Thumbnails für die neue Reihenfolge laden
+                for i, f in enumerate(self._files):
+                    self._schedule_thumbnail(i, f)
 
     def _toggle_mode(self):
         if self._delegate.mode == _ThumbDelegate.MODE_NAME:
