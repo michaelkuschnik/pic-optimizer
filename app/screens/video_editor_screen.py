@@ -445,9 +445,10 @@ class VideoEditorScreen(QWidget):
         # Steuerleiste
         self._play_controls = self._build_play_controls()
 
-        # Video-Widget
+        # Video-Widget — minimumHeight=0 damit Qt es zugunsten der Controls schrumpfen darf
         self._video_widget = QVideoWidget()
         self._video_widget.setStyleSheet("background: #000;")
+        self._video_widget.setMinimumHeight(0)
         self._player.setVideoOutput(self._video_widget)
 
         # RangeSlider — immer sichtbar (Seek + Schnitt)
@@ -461,14 +462,10 @@ class VideoEditorScreen(QWidget):
         self._trim_controls = self._build_trim_controls()
         self._trim_controls.setVisible(False)
 
-        self._header_widget = QWidget()
-        self._header_widget.setLayout(header)
-        self._toolbar = toolbar
-
-        root.addWidget(self._header_widget)
+        root.addLayout(header)
         root.addWidget(toolbar)
         root.addWidget(self._play_controls)
-        root.addWidget(self._video_widget)
+        root.addWidget(self._video_widget, 1)
         root.addWidget(self._trim_controls)
         root.addWidget(self._range_slider)
 
@@ -790,7 +787,6 @@ class VideoEditorScreen(QWidget):
         self._trim_controls.setVisible(trim)
         self._range_slider.set_trim_mode(trim)
         self._save_btn.setEnabled(trim)
-        QTimer.singleShot(0, self._update_video_height)
 
     # ── Wiedergabe ────────────────────────────────────────────────────────────
 
@@ -873,30 +869,17 @@ class VideoEditorScreen(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        QTimer.singleShot(0, self._update_video_height)
         # Nach erstem sized-Signal: bei Folgebesuchen Thumbnails neu laden
         if self._file_path and self._range_slider._sized:
             self._reload_thumbnails()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._update_video_height()
         # Thumbnails neu laden wenn sich die Breite stark ändert
         new_w = self._range_slider.width()
         if abs(new_w - getattr(self, "_last_thumb_w", 0)) > 40:
             self._last_thumb_w = new_w
             QTimer.singleShot(300, self._reload_thumbnails)
-
-    def _update_video_height(self):
-        """Berechnet die Video-Höhe so, dass alle Controls sichtbar bleiben."""
-        used = (self._header_widget.sizeHint().height()
-                + self._toolbar.sizeHint().height()
-                + self._play_controls.sizeHint().height()
-                + self._range_slider.sizeHint().height())
-        if self._trim_controls.isVisible():
-            used += self._trim_controls.sizeHint().height()
-        video_h = max(150, self.height() - used)
-        self._video_widget.setFixedHeight(video_h)
 
     def _on_state_changed(self, state):
         playing = state == QMediaPlayer.PlaybackState.PlayingState
