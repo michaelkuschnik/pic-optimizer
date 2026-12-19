@@ -252,6 +252,7 @@ class GalleryScreen(QWidget):
         self._pool     = QThreadPool.globalInstance()
         self._delegate = _ThumbDelegate()
         self._sort_by_date = True  # False = Name, True = Datum
+        self._generation = 0      # Zähler: stale Worker-Ergebnisse ignorieren
         self._build_ui()
 
     def _build_ui(self):
@@ -410,31 +411,37 @@ class GalleryScreen(QWidget):
         del self._pending_batch
 
     def _schedule_thumbnail(self, index: int, path: Path):
+        gen = self._generation
         worker = ThumbnailWorker(index, path)
-        worker.signals.ready.connect(self._on_thumbnail_ready)
+        worker.signals.ready.connect(lambda i, px, g=gen: self._on_thumbnail_ready(i, px, g))
         self._pool.start(worker)
 
     def _schedule_date(self, index: int, path: Path):
+        gen = self._generation
         worker = _DateWorker(index, path)
-        worker.signals.ready.connect(self._on_date_ready)
+        worker.signals.ready.connect(lambda i, d, g=gen: self._on_date_ready(i, d, g))
         self._pool.start(worker)
 
-    def _on_thumbnail_ready(self, index: int, pixmap: QPixmap):
+    def _on_thumbnail_ready(self, index: int, pixmap: QPixmap, gen: int):
+        if gen != self._generation:
+            return  # Stale — Model wurde zwischenzeitlich neu aufgebaut
         item = self._model.item(index)
         if item:
             item.setIcon(QIcon(pixmap))
 
-    def _on_date_ready(self, index: int, date_str: str):
+    def _on_date_ready(self, index: int, date_str: str, gen: int):
+        if gen != self._generation:
+            return  # Stale — Model wurde zwischenzeitlich neu aufgebaut
         item = self._model.item(index)
         if item:
             item.setData(date_str, DATE_ROLE)
-            # Neu zeichnen damit Datum sofort erscheint wenn Datum-Modus aktiv
             idx = self._model.index(index, 0)
             self._list_view.update(idx)
-        # Nach Datumssortierung sortieren sobald alle Daten geladen
-        self._dates_pending = getattr(self, '_dates_pending', 1) - 1
-        if self._dates_pending <= 0 and self._sort_by_date:
-            self._sort_by_date_now()
+        # Initiale Datumssortierung nur einmal auslösen
+        if hasattr(self, '_dates_pending') and self._dates_pending > 0:
+            self._dates_pending -= 1
+            if self._dates_pending == 0 and self._sort_by_date:
+                self._sort_by_date_now()
 
     def _toggle_mode(self):
         if self._delegate.mode == _ThumbDelegate.MODE_NAME:
@@ -497,6 +504,7 @@ class GalleryScreen(QWidget):
 
     def _rebuild_model(self, items_data: list):
         """Baut das Model aus sortierten Daten neu auf."""
+        self._generation += 1  # Alte Worker-Ergebnisse invalidieren
         self._model.clear()
         self._files = []
         for d in items_data:
