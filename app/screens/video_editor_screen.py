@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -277,6 +278,8 @@ class VideoEditorScreen(QWidget):
     back_requested     = pyqtSignal()
     nav_prev_requested = pyqtSignal()
     nav_next_requested = pyqtSignal()
+    video_deleted      = pyqtSignal(str)      # Pfad der gelöschten Datei
+    snapshot_saved     = pyqtSignal(str)       # Pfad des gespeicherten Standbilds
 
     def __init__(self):
         super().__init__()
@@ -370,6 +373,24 @@ class VideoEditorScreen(QWidget):
         self._undo_btn.clicked.connect(self._undo)
         self._undo_btn.setStyleSheet(_hdr_style)
 
+        # Löschbutton
+        self._delete_btn = QPushButton("🗑")
+        self._delete_btn.setFixedHeight(20)
+        self._delete_btn.setToolTip("Video löschen")
+        self._delete_btn.setStyleSheet(
+            "QPushButton { background: #e74c3c; color: white; border-radius: 4px;"
+            "  padding: 2px 8px; font-size: 12px; }"
+            "QPushButton:hover { background: #c0392b; }"
+        )
+        self._delete_btn.clicked.connect(self._delete_current)
+
+        # Standbild-Button
+        self._snapshot_btn = QPushButton("📷")
+        self._snapshot_btn.setFixedHeight(20)
+        self._snapshot_btn.setToolTip("Standbild speichern")
+        self._snapshot_btn.setStyleSheet(_hdr_style)
+        self._snapshot_btn.clicked.connect(self._save_snapshot)
+
         self._save_btn = QPushButton("💾 Speichern")
         self._save_btn.setFixedHeight(20)
         self._save_btn.setToolTip("Video schneiden und speichern")
@@ -386,6 +407,8 @@ class VideoEditorScreen(QWidget):
         header.addStretch()
         header.addWidget(self._restore_btn)
         header.addWidget(self._undo_btn)
+        header.addWidget(self._delete_btn)
+        header.addWidget(self._snapshot_btn)
         header.addWidget(self._save_btn)
         header.addSpacing(8)
         header.addWidget(self._nav_prev_btn)
@@ -1056,6 +1079,71 @@ class VideoEditorScreen(QWidget):
             self._cut_btn.setEnabled(True)
             self._save_btn.setEnabled(True)
             self._cut_btn.setText("✂ Schneiden")
+
+    # ── Video löschen ────────────────────────────────────────────────────────
+
+    def _delete_current(self):
+        """Löscht die aktuelle Videodatei nach Bestätigung."""
+        if self._file_path is None:
+            return
+        reply = QMessageBox.question(
+            self,
+            "Video löschen",
+            f"Soll dieses Video wirklich gelöscht werden?\n\n{self._file_path.name}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        path_str = str(self._file_path)
+        # Player stoppen bevor die Datei gelöscht wird
+        self._player.stop()
+        self._player.setSource(QUrl())
+        # Backup löschen falls vorhanden
+        backup_path = getattr(self, "_backup_path", None)
+        if backup_path and Path(backup_path).exists():
+            try:
+                Path(backup_path).unlink()
+            except Exception:
+                pass
+        try:
+            self._file_path.unlink()
+        except Exception as e:
+            QMessageBox.warning(self, "Fehler", f"Löschen fehlgeschlagen:\n{e}")
+            return
+        self.video_deleted.emit(path_str)
+
+    # ── Standbild speichern ──────────────────────────────────────────────────
+
+    def _save_snapshot(self):
+        """Speichert ein Standbild an der aktuellen Wiedergabeposition."""
+        if self._file_path is None:
+            return
+        pos_ms = self._player.position()
+        pos_s = pos_ms / 1000.0
+        video_stem = self._file_path.stem
+        output_path = self._file_path.parent / f"{video_stem}_frame_{pos_ms}ms.jpg"
+        try:
+            result = subprocess.run(
+                ["ffmpeg", "-y", "-ss", f"{pos_s:.3f}",
+                 "-i", str(self._file_path),
+                 "-vframes", "1", "-q:v", "2",
+                 str(output_path)],
+                capture_output=True, timeout=15
+            )
+            if result.returncode == 0 and output_path.exists():
+                QMessageBox.information(
+                    self, "Standbild gespeichert",
+                    f"Gespeichert als:\n{output_path.name}"
+                )
+                self.snapshot_saved.emit(str(output_path))
+            else:
+                err = result.stderr.decode(errors="replace")[-400:]
+                QMessageBox.critical(self, "Fehler", f"ffmpeg meldet:\n{err}")
+        except subprocess.TimeoutExpired:
+            QMessageBox.critical(self, "Timeout", "Standbild-Erstellung hat zu lange gedauert.")
+        except Exception as e:
+            QMessageBox.critical(self, "Fehler", str(e))
 
 
 # ── Hilfswidget ───────────────────────────────────────────────────────────────

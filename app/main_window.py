@@ -66,6 +66,8 @@ class MainWindow(QMainWindow):
         self.video_editor_screen.back_requested.connect(self._show_gallery)
         self.video_editor_screen.nav_prev_requested.connect(self._nav_prev)
         self.video_editor_screen.nav_next_requested.connect(self._nav_next)
+        self.video_editor_screen.video_deleted.connect(self._on_editor_delete)
+        self.video_editor_screen.snapshot_saved.connect(self._on_snapshot_saved)
 
         # Letzten Ordner als Voreinstellung im FolderScreen setzen
         last_folder = self._settings.value("last_folder", "")
@@ -134,6 +136,10 @@ class MainWindow(QMainWindow):
         if old_path == self._current_editor_path:
             self._current_editor_path = new_path
             self._update_nav_state()
+
+    def _on_snapshot_saved(self, snapshot_path: str):
+        """Nach Standbild-Speicherung: Galerie aktualisieren."""
+        self.gallery_screen._refresh()
 
     def _on_editor_delete(self, deleted_path: str):
         """Nach Löschen im Editor: Galerie aktualisieren, nächstes Bild oder zurück."""
