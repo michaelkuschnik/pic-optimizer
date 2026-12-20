@@ -4062,6 +4062,7 @@ class EditorScreen(QWidget):
         if orig_mode == "RGBA":
             self._original = self._original.convert("RGBA")
         self._show_original()
+        self._update_action_buttons()
 
     def _on_redeye_rect(self, x: int, y: int, w: int, h: int):
         """Rote-Augen-Korrektur im markierten Bereich."""
@@ -4096,6 +4097,7 @@ class EditorScreen(QWidget):
         if orig_mode == "RGBA":
             self._original = self._original.convert("RGBA")
         self._show_original()
+        self._update_action_buttons()
 
     def _on_retouch_lasso(self, pts: list):
         """Lasso-Füllung: Markierten Bereich mit umgebenden Pixeln füllen."""
@@ -4121,6 +4123,7 @@ class EditorScreen(QWidget):
         if orig_mode == "RGBA":
             self._original = self._original.convert("RGBA")
         self._show_original()
+        self._update_action_buttons()
 
     def _draw_commit(self):
         """Alle gezeichneten Formen auf das Bild brennen."""
