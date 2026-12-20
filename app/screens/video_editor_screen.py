@@ -1005,20 +1005,15 @@ class VideoEditorScreen(QWidget):
 
         remove_mode = self._remove_btn.isChecked()
         lossless    = self._rb_lossless.isChecked()
-        tag    = "ohne_mittelteil" if remove_mode else "schnitt"
-        parent = self._file_path.parent
-        stem   = self._file_path.stem
-        ext    = self._file_path.suffix
-        # Nächste freie Nummer suchen: video_schnitt_01.mp4, _02, …
-        n = 1
-        while True:
-            out_path = parent / f"{stem}_{tag}_{n:02d}{ext}"
-            if not out_path.exists():
-                break
-            n += 1
+        original    = self._file_path
+        ext         = self._file_path.suffix
 
-        import subprocess, tempfile
+        import subprocess, tempfile, os
+        # Temp-Datei im gleichen Ordner (damit Umbenennen ohne Kopieren geht)
+        tmp_path = original.parent / f".tmp_trim_{os.getpid()}{ext}"
+
         self._player.stop()
+        self._player.setSource(QUrl())  # Datei freigeben
         self._cut_btn.setEnabled(False)
         self._save_btn.setEnabled(False)
         self._cut_btn.setText("Läuft …")
@@ -1027,27 +1022,24 @@ class VideoEditorScreen(QWidget):
             if remove_mode:
                 # Zwei Teile herausschneiden und zusammenfügen
                 with tempfile.TemporaryDirectory() as tmp:
-                    import os
-                    p1 = os.path.join(tmp, "part1" + self._file_path.suffix)
-                    p2 = os.path.join(tmp, "part2" + self._file_path.suffix)
+                    p1 = os.path.join(tmp, "part1" + ext)
+                    p2 = os.path.join(tmp, "part2" + ext)
                     concat = os.path.join(tmp, "concat.txt")
 
                     if lossless:
-                        # Teil 1: Anfang bis IN
                         subprocess.run(
-                            ["ffmpeg", "-y", "-i", str(self._file_path),
+                            ["ffmpeg", "-y", "-i", str(original),
                              "-to", _ms_to_ffmpeg(in_ms), "-c", "copy", p1],
                             capture_output=True, timeout=300)
-                        # Teil 2: OUT bis Ende
                         subprocess.run(
-                            ["ffmpeg", "-y", "-i", str(self._file_path),
+                            ["ffmpeg", "-y", "-i", str(original),
                              "-ss", _ms_to_ffmpeg(out_ms), "-c", "copy", p2],
                             capture_output=True, timeout=300)
                         with open(concat, "w") as f:
                             f.write(f"file '{p1}'\nfile '{p2}'\n")
                         result = subprocess.run(
                             ["ffmpeg", "-y", "-f", "concat", "-safe", "0",
-                             "-i", concat, "-c", "copy", str(out_path)],
+                             "-i", concat, "-c", "copy", str(tmp_path)],
                             capture_output=True, timeout=300)
                     else:
                         in_s  = in_ms  / 1000.0
@@ -1060,11 +1052,11 @@ class VideoEditorScreen(QWidget):
                             f"[v1][a1][v2][a2]concat=n=2:v=1:a=1[v][a]"
                         )
                         result = subprocess.run(
-                            ["ffmpeg", "-y", "-i", str(self._file_path),
+                            ["ffmpeg", "-y", "-i", str(original),
                              "-filter_complex", fc,
                              "-map", "[v]", "-map", "[a]",
                              "-c:v", "libx264", "-c:a", "aac", "-crf", "18",
-                             str(out_path)],
+                             str(tmp_path)],
                             capture_output=True, timeout=600)
             else:
                 # Bereich behalten
@@ -1072,28 +1064,39 @@ class VideoEditorScreen(QWidget):
                 cmd = ["ffmpeg", "-y",
                        "-ss", _ms_to_ffmpeg(in_ms),
                        "-to", _ms_to_ffmpeg(out_ms),
-                       "-i", str(self._file_path)] + codec_args + [str(out_path)]
+                       "-i", str(original)] + codec_args + [str(tmp_path)]
                 result = subprocess.run(cmd, capture_output=True, timeout=300)
 
-            if result.returncode == 0:
-                # Alten Pfad in Undo-History legen, neue Datei laden
-                self._video_history.append(self._file_path)
-                self._file_path = out_path
-                self._file_label.setText(out_path.name)
-                self._fps = _detect_fps(out_path)
-                self._player.setSource(QUrl.fromLocalFile(str(out_path)))
+            if result.returncode == 0 and tmp_path.exists():
+                # Original durch geschnittene Version ersetzen
+                original.unlink()
+                tmp_path.rename(original)
+                self._file_path = original
+                self._file_label.setText(original.name)
+                self._fps = _detect_fps(original)
+                self._player.setSource(QUrl.fromLocalFile(str(original)))
                 self._range_slider.set_thumbnails([])
                 self._show_first_frame = True
+                self._video_history.clear()
                 self._update_header_btns()
+                # Galerie aktualisieren
+                self.snapshot_saved.emit(str(original))
                 QMessageBox.information(self, "Fertig",
-                    f"Gespeichert als:\n{out_path.name}")
+                    f"Video wurde geschnitten:\n{original.name}")
             else:
+                # Temp-Datei aufräumen bei Fehler
+                if tmp_path.exists():
+                    tmp_path.unlink()
                 err = result.stderr.decode(errors="replace")[-600:]
                 QMessageBox.critical(self, "Fehler beim Schneiden",
                                      f"ffmpeg meldet:\n{err}")
         except subprocess.TimeoutExpired:
+            if tmp_path.exists():
+                tmp_path.unlink()
             QMessageBox.critical(self, "Timeout", "Der Schnitt hat zu lange gedauert.")
         except Exception as e:
+            if tmp_path.exists():
+                tmp_path.unlink()
             QMessageBox.critical(self, "Fehler", str(e))
         finally:
             self._cut_btn.setEnabled(True)
