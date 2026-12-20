@@ -286,7 +286,7 @@ class _CropOverlay(QWidget):
     HANDLE_SIZE = 10
 
     def __init__(self, video_widget, parent=None):
-        super().__init__(parent or video_widget)
+        super().__init__(parent)  # Nicht Kind des Video-Widgets!
         self._video_widget = video_widget
         self._video_w = 0
         self._video_h = 0
@@ -294,9 +294,8 @@ class _CropOverlay(QWidget):
         self._drag: str | None = None  # "tl","tr","bl","br","t","b","l","r","move", None
         self._drag_start: QPoint | None = None
         self._drag_rect_start: QRect | None = None
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
+        self.setStyleSheet("background: transparent;")
         self.hide()
 
     def activate(self, video_w: int, video_h: int):
@@ -359,11 +358,16 @@ class _CropOverlay(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         vr = self._video_rect()
+        cr = self._crop_rect
+
+        # Gesamten Widget-Bereich transparent machen
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        p.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
         # Abgedunkelter Bereich außerhalb des Crops
         p.setBrush(QColor(0, 0, 0, 140))
         p.setPen(Qt.PenStyle.NoPen)
-        cr = self._crop_rect
         # Oben
         p.drawRect(vr.x(), vr.y(), vr.width(), cr.y() - vr.y())
         # Unten
@@ -677,8 +681,8 @@ class VideoEditorScreen(QWidget):
         self._range_slider.sized.connect(self._reload_thumbnails)
         self._range_slider.seek_requested.connect(self._on_range_seek)
 
-        # Crop-Overlay (über dem Video-Widget)
-        self._crop_overlay = _CropOverlay(self._video_widget)
+        # Crop-Overlay (positioniert sich über dem Video-Widget)
+        self._crop_overlay = _CropOverlay(self._video_widget, parent=self)
         self._crop_overlay.crop_changed.connect(self._on_crop_changed)
 
         # Crop-Steuerleiste
@@ -1166,7 +1170,7 @@ class VideoEditorScreen(QWidget):
             QTimer.singleShot(300, self._reload_thumbnails)
         # Crop-Overlay dem Video-Widget folgen lassen
         if self._crop_overlay.isVisible():
-            self._crop_overlay.setGeometry(self._video_widget.rect())
+            QTimer.singleShot(50, self._sync_crop_overlay_geometry)
 
     def _on_state_changed(self, state):
         playing = state == QMediaPlayer.PlaybackState.PlayingState
@@ -1244,16 +1248,23 @@ class VideoEditorScreen(QWidget):
         """Crop-Overlay aktivieren. Liest Video-Auflösung via ffprobe."""
         if not self._file_path:
             return
-        # Erstes Frame anzeigen, falls nötig
-        if self._player.playbackState() != QMediaPlayer.PlaybackState.PausedState:
-            self._player.pause()
+        # Video pausieren (vermeidet Repaint-Konflikte)
+        self._player.pause()
 
         vw, vh = _detect_resolution(self._file_path)
         self._crop_video_w = vw
         self._crop_video_h = vh
-        self._crop_overlay.setGeometry(self._video_widget.rect())
+        self._sync_crop_overlay_geometry()
         self._crop_overlay.activate(vw, vh)
         self._crop_info_lbl.setText(f"Original: {vw} × {vh}  →  Ausschnitt: {vw} × {vh}")
+
+    def _sync_crop_overlay_geometry(self):
+        """Positioniert das Crop-Overlay exakt über dem Video-Widget."""
+        pos = self._video_widget.mapTo(self, QPoint(0, 0))
+        self._crop_overlay.setGeometry(
+            pos.x(), pos.y(),
+            self._video_widget.width(), self._video_widget.height()
+        )
 
     def _on_crop_changed(self, x: int, y: int, w: int, h: int):
         vw = getattr(self, "_crop_video_w", 0)
