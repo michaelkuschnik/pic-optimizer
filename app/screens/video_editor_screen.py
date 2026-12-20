@@ -1077,9 +1077,16 @@ class VideoEditorScreen(QWidget):
                     import shutil
                     shutil.copy2(str(original), str(backup))
                     self._backup_path = backup
+                # Timestamps vom Original/Backup übernehmen
+                import shutil
+                timestamp_src = self._backup_path if self._backup_path else original
+                stat = timestamp_src.stat()
                 # Original durch geschnittene Version ersetzen
                 original.unlink()
                 tmp_path.rename(original)
+                # Erstellungs-/Änderungsdatum wiederherstellen
+                import os
+                os.utime(str(original), (stat.st_atime, stat.st_mtime))
                 self._file_path = original
                 self._file_label.setText(original.name)
                 self._fps = _detect_fps(original)
