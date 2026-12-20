@@ -5,8 +5,8 @@ from PyQt6.QtWidgets import (
     QToolBar, QSizePolicy, QSlider, QMessageBox, QComboBox,
     QLineEdit, QRadioButton, QButtonGroup,
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QUrl, QTimer, QRect, QObject, QThreadPool, QRunnable
-from PyQt6.QtGui import QAction, QPainter, QColor, QFont, QPixmap, QShortcut, QKeySequence
+from PyQt6.QtCore import Qt, pyqtSignal, QUrl, QTimer, QRect, QPoint, QObject, QThreadPool, QRunnable
+from PyQt6.QtGui import QAction, QPainter, QColor, QFont, QPixmap, QShortcut, QKeySequence, QPen, QBrush, QCursor
 from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PyQt6.QtMultimediaWidgets import QVideoWidget
 
@@ -279,6 +279,233 @@ class _ThumbStripWorker(QRunnable):
 
 # ── Video-Editor-Screen ───────────────────────────────────────────────────────
 
+class _CropOverlay(QWidget):
+    """Transparentes Overlay über dem Video-Widget zum Aufziehen eines Crop-Rechtecks."""
+    crop_changed = pyqtSignal(int, int, int, int)  # x, y, w, h in Video-Pixeln
+
+    HANDLE_SIZE = 10
+
+    def __init__(self, video_widget, parent=None):
+        super().__init__(parent or video_widget)
+        self._video_widget = video_widget
+        self._video_w = 0
+        self._video_h = 0
+        self._crop_rect: QRect | None = None  # In Widget-Koordinaten
+        self._drag: str | None = None  # "tl","tr","bl","br","t","b","l","r","move", None
+        self._drag_start: QPoint | None = None
+        self._drag_rect_start: QRect | None = None
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
+        self.hide()
+
+    def activate(self, video_w: int, video_h: int):
+        self._video_w = video_w
+        self._video_h = video_h
+        # Crop-Rechteck auf volle Videofläche initialisieren
+        vr = self._video_rect()
+        self._crop_rect = QRect(vr)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def deactivate(self):
+        self._crop_rect = None
+        self.hide()
+
+    def get_crop_in_video_pixels(self) -> tuple[int, int, int, int] | None:
+        """Gibt (x, y, w, h) in Video-Pixeln zurück."""
+        if not self._crop_rect or self._video_w == 0 or self._video_h == 0:
+            return None
+        vr = self._video_rect()
+        if vr.width() <= 0 or vr.height() <= 0:
+            return None
+        sx = self._video_w / vr.width()
+        sy = self._video_h / vr.height()
+        x = max(0, int((self._crop_rect.x() - vr.x()) * sx))
+        y = max(0, int((self._crop_rect.y() - vr.y()) * sy))
+        w = min(self._video_w - x, max(16, int(self._crop_rect.width() * sx)))
+        h = min(self._video_h - y, max(16, int(self._crop_rect.height() * sy)))
+        # Auf gerade Zahlen runden (ffmpeg-Anforderung)
+        w -= w % 2
+        h -= h % 2
+        return x, y, w, h
+
+    def _video_rect(self) -> QRect:
+        """Berechnet den Bereich, in dem das Video innerhalb des Widgets angezeigt wird."""
+        ww, wh = self.width(), self.height()
+        if self._video_w <= 0 or self._video_h <= 0 or ww <= 0 or wh <= 0:
+            return QRect(0, 0, ww, wh)
+        scale = min(ww / self._video_w, wh / self._video_h)
+        vw = int(self._video_w * scale)
+        vh = int(self._video_h * scale)
+        vx = (ww - vw) // 2
+        vy = (wh - vh) // 2
+        return QRect(vx, vy, vw, vh)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._crop_rect is not None:
+            # Crop-Rechteck auf den Videobereich begrenzen
+            vr = self._video_rect()
+            self._crop_rect = self._crop_rect.intersected(vr)
+            if self._crop_rect.isEmpty():
+                self._crop_rect = QRect(vr)
+            self.update()
+
+    def paintEvent(self, event):
+        if not self._crop_rect:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        vr = self._video_rect()
+
+        # Abgedunkelter Bereich außerhalb des Crops
+        p.setBrush(QColor(0, 0, 0, 140))
+        p.setPen(Qt.PenStyle.NoPen)
+        cr = self._crop_rect
+        # Oben
+        p.drawRect(vr.x(), vr.y(), vr.width(), cr.y() - vr.y())
+        # Unten
+        p.drawRect(vr.x(), cr.bottom() + 1, vr.width(), vr.bottom() - cr.bottom())
+        # Links
+        p.drawRect(vr.x(), cr.y(), cr.x() - vr.x(), cr.height())
+        # Rechts
+        p.drawRect(cr.right() + 1, cr.y(), vr.right() - cr.right(), cr.height())
+
+        # Crop-Rahmen
+        p.setPen(QPen(QColor(52, 152, 219), 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(cr)
+
+        # Drittel-Linien
+        p.setPen(QPen(QColor(255, 255, 255, 80), 1, Qt.PenStyle.DashLine))
+        for i in range(1, 3):
+            y = cr.y() + cr.height() * i // 3
+            p.drawLine(cr.x(), y, cr.right(), y)
+            x = cr.x() + cr.width() * i // 3
+            p.drawLine(x, cr.y(), x, cr.bottom())
+
+        # Handles an Ecken und Kanten
+        hs = self.HANDLE_SIZE
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(52, 152, 219))
+        for hx, hy in self._handle_positions():
+            p.drawRect(hx - hs // 2, hy - hs // 2, hs, hs)
+
+        # Größe anzeigen
+        crop = self.get_crop_in_video_pixels()
+        if crop:
+            _, _, cw, ch = crop
+            txt = f"{cw} × {ch}"
+            p.setPen(QColor(255, 255, 255))
+            p.setFont(QFont("", 10, QFont.Weight.Bold))
+            p.drawText(cr, Qt.AlignmentFlag.AlignCenter, txt)
+        p.end()
+
+    def _handle_positions(self) -> list[tuple[int, int]]:
+        if not self._crop_rect:
+            return []
+        cr = self._crop_rect
+        cx, cy = cr.center().x(), cr.center().y()
+        return [
+            (cr.left(), cr.top()), (cr.right(), cr.top()),
+            (cr.left(), cr.bottom()), (cr.right(), cr.bottom()),
+            (cx, cr.top()), (cx, cr.bottom()),
+            (cr.left(), cy), (cr.right(), cy),
+        ]
+
+    def _hit_handle(self, pos: QPoint) -> str | None:
+        if not self._crop_rect:
+            return None
+        cr = self._crop_rect
+        hs = self.HANDLE_SIZE + 4
+        cx, cy = cr.center().x(), cr.center().y()
+        tests = [
+            ("tl", cr.left(), cr.top()), ("tr", cr.right(), cr.top()),
+            ("bl", cr.left(), cr.bottom()), ("br", cr.right(), cr.bottom()),
+            ("t", cx, cr.top()), ("b", cx, cr.bottom()),
+            ("l", cr.left(), cy), ("r", cr.right(), cy),
+        ]
+        for name, hx, hy in tests:
+            if abs(pos.x() - hx) <= hs and abs(pos.y() - hy) <= hs:
+                return name
+        if cr.contains(pos):
+            return "move"
+        return None
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton or not self._crop_rect:
+            return
+        handle = self._hit_handle(event.pos())
+        if handle:
+            self._drag = handle
+            self._drag_start = event.pos()
+            self._drag_rect_start = QRect(self._crop_rect)
+        else:
+            # Neues Rechteck aufziehen
+            vr = self._video_rect()
+            if vr.contains(event.pos()):
+                self._drag = "new"
+                self._drag_start = event.pos()
+                self._crop_rect = QRect(event.pos(), event.pos())
+
+    def mouseMoveEvent(self, event):
+        if not self._crop_rect:
+            return
+        if not self._drag:
+            handle = self._hit_handle(event.pos())
+            cursors = {
+                "tl": Qt.CursorShape.SizeFDiagCursor, "br": Qt.CursorShape.SizeFDiagCursor,
+                "tr": Qt.CursorShape.SizeBDiagCursor, "bl": Qt.CursorShape.SizeBDiagCursor,
+                "t": Qt.CursorShape.SizeVerCursor, "b": Qt.CursorShape.SizeVerCursor,
+                "l": Qt.CursorShape.SizeHorCursor, "r": Qt.CursorShape.SizeHorCursor,
+                "move": Qt.CursorShape.SizeAllCursor,
+            }
+            self.setCursor(cursors.get(handle, Qt.CursorShape.CrossCursor))
+            return
+
+        vr = self._video_rect()
+        pos = event.pos()
+        dx = pos.x() - self._drag_start.x()
+        dy = pos.y() - self._drag_start.y()
+
+        if self._drag == "new":
+            self._crop_rect = QRect(self._drag_start, pos).normalized()
+            self._crop_rect = self._crop_rect.intersected(vr)
+        elif self._drag == "move":
+            r = QRect(self._drag_rect_start)
+            r.translate(dx, dy)
+            # Im Videobereich halten
+            if r.left() < vr.left(): r.moveLeft(vr.left())
+            if r.top() < vr.top(): r.moveTop(vr.top())
+            if r.right() > vr.right(): r.moveRight(vr.right())
+            if r.bottom() > vr.bottom(): r.moveBottom(vr.bottom())
+            self._crop_rect = r
+        else:
+            r = QRect(self._drag_rect_start)
+            if "l" in self._drag:
+                r.setLeft(max(vr.left(), self._drag_rect_start.left() + dx))
+            if "r" in self._drag:
+                r.setRight(min(vr.right(), self._drag_rect_start.right() + dx))
+            if "t" in self._drag:
+                r.setTop(max(vr.top(), self._drag_rect_start.top() + dy))
+            if "b" in self._drag:
+                r.setBottom(min(vr.bottom(), self._drag_rect_start.bottom() + dy))
+            if r.width() >= 20 and r.height() >= 20:
+                self._crop_rect = r
+
+        self.update()
+        crop = self.get_crop_in_video_pixels()
+        if crop:
+            self.crop_changed.emit(*crop)
+
+    def mouseReleaseEvent(self, event):
+        self._drag = None
+        self._drag_start = None
+        self._drag_rect_start = None
+
+
 class VideoEditorScreen(QWidget):
     back_requested     = pyqtSignal()
     nav_prev_requested = pyqtSignal()
@@ -427,7 +654,8 @@ class VideoEditorScreen(QWidget):
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
 
         self._actions: dict[str, QAction] = {}
-        for key, label in [("abspielen", "▶  Video abspielen"), ("schneiden", "✂  Video schneiden")]:
+        for key, label in [("abspielen", "▶  Video abspielen"), ("schneiden", "✂  Video schneiden"),
+                            ("zuschneiden", "⬒  Video zuschneiden")]:
             act = QAction(label, self)
             act.setCheckable(True)
             act.toggled.connect(lambda checked, k=key: self._on_group_toggled(k, checked))
@@ -449,10 +677,18 @@ class VideoEditorScreen(QWidget):
         self._range_slider.sized.connect(self._reload_thumbnails)
         self._range_slider.seek_requested.connect(self._on_range_seek)
 
+        # Crop-Overlay (über dem Video-Widget)
+        self._crop_overlay = _CropOverlay(self._video_widget)
+        self._crop_overlay.crop_changed.connect(self._on_crop_changed)
+
+        # Crop-Steuerleiste
+        self._crop_controls = self._build_crop_controls()
+
         root.addLayout(header)
         root.addWidget(toolbar)
         root.addWidget(self._play_controls)
         root.addWidget(self._range_slider)
+        root.addWidget(self._crop_controls)
         root.addWidget(self._video_widget, 1)
 
     def _build_play_controls(self) -> QWidget:
@@ -695,6 +931,44 @@ class VideoEditorScreen(QWidget):
         layout.addLayout(self._trim_row)
         return w
 
+    def _build_crop_controls(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: #1a1a2e; border-top: 1px solid #2c3e50;")
+        layout = QHBoxLayout(w)
+        layout.setContentsMargins(8, 3, 8, 3)
+        layout.setSpacing(6)
+
+        _cs = "color: #95a5a6; font-size: 11px;"
+        self._crop_info_lbl = QLabel("Ausschnitt: –")
+        self._crop_info_lbl.setStyleSheet(_cs)
+        layout.addWidget(self._crop_info_lbl)
+
+        layout.addStretch()
+
+        self._crop_reset_btn = QPushButton("↺ Zurücksetzen")
+        self._crop_reset_btn.setFixedHeight(22)
+        self._crop_reset_btn.setStyleSheet(
+            "QPushButton { background: #2c3e50; color: #ecf0f1; border-radius: 3px;"
+            "  padding: 1px 8px; font-size: 11px; }"
+            "QPushButton:hover { background: #34495e; }"
+        )
+        self._crop_reset_btn.clicked.connect(self._reset_crop)
+        layout.addWidget(self._crop_reset_btn)
+
+        self._crop_apply_btn = QPushButton("✂ Zuschneiden")
+        self._crop_apply_btn.setFixedHeight(22)
+        self._crop_apply_btn.setStyleSheet(
+            "QPushButton { background: #27ae60; color: white; border-radius: 3px;"
+            "  padding: 1px 8px; font-size: 11px; font-weight: bold; }"
+            "QPushButton:hover { background: #219150; }"
+            "QPushButton:disabled { background: #555; color: #999; }"
+        )
+        self._crop_apply_btn.clicked.connect(self._do_crop)
+        layout.addWidget(self._crop_apply_btn)
+
+        w.hide()
+        return w
+
     # ── Öffentliche API ───────────────────────────────────────────────────────
 
     def load_file(self, file_path: str):
@@ -790,6 +1064,14 @@ class VideoEditorScreen(QWidget):
             tw.setVisible(trim)
         self._range_slider.set_trim_mode(trim)
 
+        # Zuschneiden-Modus
+        crop = key == "zuschneiden" and checked
+        self._crop_controls.setVisible(crop)
+        if crop:
+            self._activate_crop()
+        else:
+            self._crop_overlay.deactivate()
+
     # ── Wiedergabe ────────────────────────────────────────────────────────────
 
     def _toggle_play(self):
@@ -882,6 +1164,9 @@ class VideoEditorScreen(QWidget):
         if abs(new_w - getattr(self, "_last_thumb_w", 0)) > 40:
             self._last_thumb_w = new_w
             QTimer.singleShot(300, self._reload_thumbnails)
+        # Crop-Overlay dem Video-Widget folgen lassen
+        if self._crop_overlay.isVisible():
+            self._crop_overlay.setGeometry(self._video_widget.rect())
 
     def _on_state_changed(self, state):
         playing = state == QMediaPlayer.PlaybackState.PlayingState
@@ -952,6 +1237,114 @@ class VideoEditorScreen(QWidget):
 
     def _on_remove_mode_toggled(self, checked: bool):
         self._range_slider.set_remove_mode(checked)
+
+    # ── Zuschneiden ────────────────────────────────────────────────────────────
+
+    def _activate_crop(self):
+        """Crop-Overlay aktivieren. Liest Video-Auflösung via ffprobe."""
+        if not self._file_path:
+            return
+        # Erstes Frame anzeigen, falls nötig
+        if self._player.playbackState() != QMediaPlayer.PlaybackState.PausedState:
+            self._player.pause()
+
+        vw, vh = _detect_resolution(self._file_path)
+        self._crop_video_w = vw
+        self._crop_video_h = vh
+        self._crop_overlay.setGeometry(self._video_widget.rect())
+        self._crop_overlay.activate(vw, vh)
+        self._crop_info_lbl.setText(f"Original: {vw} × {vh}  →  Ausschnitt: {vw} × {vh}")
+
+    def _on_crop_changed(self, x: int, y: int, w: int, h: int):
+        vw = getattr(self, "_crop_video_w", 0)
+        vh = getattr(self, "_crop_video_h", 0)
+        self._crop_info_lbl.setText(f"Original: {vw} × {vh}  →  Ausschnitt: {w} × {h}  (x={x}, y={y})")
+
+    def _reset_crop(self):
+        """Crop-Rechteck auf volle Videogröße zurücksetzen."""
+        vw = getattr(self, "_crop_video_w", 0)
+        vh = getattr(self, "_crop_video_h", 0)
+        if vw > 0 and vh > 0:
+            self._crop_overlay.activate(vw, vh)
+            self._crop_info_lbl.setText(f"Original: {vw} × {vh}  →  Ausschnitt: {vw} × {vh}")
+
+    def _do_crop(self):
+        """Video mit ffmpeg auf den gewählten Ausschnitt zuschneiden."""
+        if not self._file_path:
+            return
+        crop = self._crop_overlay.get_crop_in_video_pixels()
+        if not crop:
+            return
+        x, y, w, h = crop
+        vw = getattr(self, "_crop_video_w", 0)
+        vh = getattr(self, "_crop_video_h", 0)
+        if w >= vw and h >= vh:
+            QMessageBox.information(self, "Kein Zuschnitt",
+                                    "Der Ausschnitt entspricht der vollen Videogröße.")
+            return
+
+        import subprocess, os
+        original = self._file_path
+        ext = original.suffix
+        tmp_path = original.parent / f".tmp_crop_{os.getpid()}{ext}"
+
+        self._player.stop()
+        self._player.setSource(QUrl())
+        self._crop_apply_btn.setEnabled(False)
+        self._crop_apply_btn.setText("Läuft …")
+
+        try:
+            cmd = ["ffmpeg", "-y", "-i", str(original),
+                   "-vf", f"crop={w}:{h}:{x}:{y}",
+                   "-c:v", "libx264", "-crf", "18", "-c:a", "copy",
+                   str(tmp_path)]
+            result = subprocess.run(cmd, capture_output=True, timeout=600)
+
+            if result.returncode == 0 and tmp_path.exists():
+                # Backup beim ersten Zuschnitt
+                if self._backup_path is None:
+                    backup = original.parent / f".{original.name}.backup"
+                    import shutil
+                    shutil.copy2(str(original), str(backup))
+                    self._backup_path = backup
+                # Timestamps übernehmen
+                timestamp_src = self._backup_path if self._backup_path else original
+                stat = timestamp_src.stat()
+                original.unlink()
+                tmp_path.rename(original)
+                os.utime(str(original), (stat.st_atime, stat.st_mtime))
+                self._file_path = original
+                self._file_label.setText(original.name)
+                self._fps = _detect_fps(original)
+                self._player.setSource(QUrl.fromLocalFile(str(original)))
+                self._range_slider.set_thumbnails([])
+                self._show_first_frame = True
+                self._video_history.clear()
+                self._update_header_btns()
+                # Crop-Overlay deaktivieren und Toolbar zurücksetzen
+                self._crop_overlay.deactivate()
+                if "zuschneiden" in self._actions:
+                    self._actions["zuschneiden"].setChecked(False)
+                self.snapshot_saved.emit(str(original))
+                QMessageBox.information(self, "Fertig",
+                    f"Video zugeschnitten auf {w} × {h}:\n{original.name}")
+            else:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+                err = result.stderr.decode(errors="replace")[-600:]
+                QMessageBox.critical(self, "Fehler beim Zuschneiden",
+                                     f"ffmpeg meldet:\n{err}")
+        except subprocess.TimeoutExpired:
+            if tmp_path.exists():
+                tmp_path.unlink()
+            QMessageBox.critical(self, "Timeout", "Das Zuschneiden hat zu lange gedauert.")
+        except Exception as e:
+            if tmp_path.exists():
+                tmp_path.unlink()
+            QMessageBox.critical(self, "Fehler", str(e))
+        finally:
+            self._crop_apply_btn.setEnabled(True)
+            self._crop_apply_btn.setText("✂ Zuschneiden")
 
     def _update_header_btns(self):
         self._undo_btn.setEnabled(len(self._video_history) > 0)
@@ -1193,6 +1586,24 @@ def _lbl(text: str, style: str = "") -> QLabel:
 
 
 # ── Hilfsfunktionen ───────────────────────────────────────────────────────────
+
+def _detect_resolution(path: Path) -> tuple[int, int]:
+    """Liest Video-Auflösung (Breite, Höhe) via ffprobe."""
+    import subprocess, json
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json",
+             "-show_streams", "-select_streams", "v:0", str(path)],
+            capture_output=True, timeout=5)
+        for stream in json.loads(result.stdout).get("streams", []):
+            w = int(stream.get("width", 0))
+            h = int(stream.get("height", 0))
+            if w > 0 and h > 0:
+                return w, h
+    except Exception:
+        pass
+    return 1920, 1080
+
 
 def _detect_fps(path: Path) -> float:
     import subprocess, json
