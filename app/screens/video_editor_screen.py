@@ -396,18 +396,6 @@ class VideoEditorScreen(QWidget):
         self._snapshot_btn.setStyleSheet(_hdr_style)
         self._snapshot_btn.clicked.connect(self._save_snapshot)
 
-        self._save_btn = QPushButton("💾 Speichern")
-        self._save_btn.setFixedHeight(20)
-        self._save_btn.setToolTip("Video schneiden und speichern")
-        self._save_btn.setEnabled(False)
-        self._save_btn.clicked.connect(self._do_trim)
-        self._save_btn.setStyleSheet(
-            "QPushButton { background: #27ae60; color: white; border-radius: 4px;"
-            "  padding: 2px 10px; font-size: 12px; }"
-            "QPushButton:hover:enabled { background: #1e8449; }"
-            "QPushButton:disabled { background: #555; color: #999; }"
-        )
-
         help_btn = QPushButton("?")
         help_btn.setFixedSize(20, 20)
         help_btn.setToolTip("Anleitung")
@@ -420,7 +408,6 @@ class VideoEditorScreen(QWidget):
         header.addWidget(self._undo_btn)
         header.addWidget(self._delete_btn)
         header.addWidget(self._snapshot_btn)
-        header.addWidget(self._save_btn)
         header.addSpacing(8)
         header.addWidget(self._nav_prev_btn)
         header.addWidget(self._nav_next_btn)
@@ -802,7 +789,6 @@ class VideoEditorScreen(QWidget):
         for tw in self._trim_widgets:
             tw.setVisible(trim)
         self._range_slider.set_trim_mode(trim)
-        self._save_btn.setEnabled(trim)
 
     # ── Wiedergabe ────────────────────────────────────────────────────────────
 
@@ -1033,7 +1019,6 @@ class VideoEditorScreen(QWidget):
         self._player.stop()
         self._player.setSource(QUrl())  # Datei freigeben
         self._cut_btn.setEnabled(False)
-        self._save_btn.setEnabled(False)
         self._cut_btn.setText("Läuft …")
 
         try:
@@ -1124,7 +1109,6 @@ class VideoEditorScreen(QWidget):
             QMessageBox.critical(self, "Fehler", str(e))
         finally:
             self._cut_btn.setEnabled(True)
-            self._save_btn.setEnabled(True)
             self._cut_btn.setText("✂ Schneiden")
 
     # ── Video löschen ────────────────────────────────────────────────────────
