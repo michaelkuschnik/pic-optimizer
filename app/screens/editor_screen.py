@@ -64,6 +64,7 @@ class ImageCanvas(QWidget):
     MODE_PICK_POINT = 7   # einmaliger Klick → Koordinaten zurück
     MODE_DRAW = 8         # Formen zeichnen (Rechteck, Ellipse, Linie, Freihand)
     MODE_TEXT = 9         # Text-Overlays platzieren/verschieben/drehen
+    MODE_RETOUCH = 10     # Retusche (Klonstempel, Rote Augen, Lasso-Füllung)
 
     SHAPE_RECT     = 0
     SHAPE_CIRCLE   = 1
@@ -78,6 +79,10 @@ class ImageCanvas(QWidget):
     quad_point_added   = pyqtSignal(list)                        # list of (x, y) Bildkoordinaten
     point_picked       = pyqtSignal(int, int)                   # x, y live während Drag (MODE_PICK_POINT)
     point_pick_committed = pyqtSignal(int, int)                 # x, y beim Loslassen (finales Commit)
+    clone_stroke         = pyqtSignal(int, int)                   # Klonstempel: x, y Zielposition
+    clone_released       = pyqtSignal()                            # Klonstempel: Strich beendet
+    redeye_rect_ready    = pyqtSignal(int, int, int, int)         # Rote Augen: x, y, w, h
+    retouch_lasso_done   = pyqtSignal(list)                        # Lasso-Füllung: Polygon-Punkte
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -128,6 +133,15 @@ class ImageCanvas(QWidget):
         self._text_drag_offset = (0.0, 0.0)
         self._text_rot_start = 0.0
         self._text_rot_start_angle = 0.0
+
+        # Retusche-State
+        self._retouch_tool = "clone"              # clone, redeye, lasso_fill
+        self._clone_source: tuple[int, int] | None = None
+        self._clone_offset: tuple[int, int] | None = None
+        self._clone_source_set = False
+        self._retouch_brush_size = 20
+        self._retouch_lasso_points: list[QPoint] = []
+        self._retouch_mouse_pos: QPoint | None = None
 
         self.setMinimumSize(200, 200)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -602,6 +616,49 @@ class ImageCanvas(QWidget):
             for i, item in enumerate(self._text_items):
                 self._paint_text_item(painter, item, i, ox, oy, scale)
 
+        # ── Retusche-Overlay ──────────────────────────────────────────────────
+        if self._mode == self.MODE_RETOUCH:
+            ox, oy, scale = self._img_transform()
+            if self._retouch_tool == "clone":
+                # Pinselkreis an Mausposition
+                if self._retouch_mouse_pos:
+                    r = max(2, int(self._retouch_brush_size * scale))
+                    painter.setPen(QPen(QColor(255, 255, 255, 180), 1, Qt.PenStyle.SolidLine))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawEllipse(self._retouch_mouse_pos, r, r)
+                    painter.setPen(QPen(QColor(0, 0, 0, 180), 1, Qt.PenStyle.DotLine))
+                    painter.drawEllipse(self._retouch_mouse_pos, r, r)
+                # Fadenkreuz an Quellposition
+                if self._clone_source_set and self._clone_source:
+                    sx = int(ox + self._clone_source[0] * scale)
+                    sy = int(oy + self._clone_source[1] * scale)
+                    if self._is_dragging and self._clone_offset and self._retouch_mouse_pos:
+                        tix, tiy = self._canvas_to_img(self._retouch_mouse_pos)
+                        sx = int(ox + (tix + self._clone_offset[0]) * scale)
+                        sy = int(oy + (tiy + self._clone_offset[1]) * scale)
+                    cr = 12
+                    painter.setPen(QPen(QColor(0, 220, 80), 2))
+                    painter.drawLine(sx - cr, sy, sx + cr, sy)
+                    painter.drawLine(sx, sy - cr, sx, sy + cr)
+                    painter.drawEllipse(QPoint(sx, sy), cr, cr)
+            elif self._retouch_tool == "redeye":
+                if self._is_dragging and self._drag_start and self._drag_current:
+                    painter.setPen(QPen(QColor(231, 76, 60), 2, Qt.PenStyle.DashLine))
+                    painter.setBrush(QColor(231, 76, 60, 40))
+                    r = QRect(self._drag_start, self._drag_current).normalized()
+                    painter.drawRect(r)
+            elif self._retouch_tool == "lasso_fill":
+                if len(self._retouch_lasso_points) > 1:
+                    painter.setPen(QPen(QColor(46, 204, 113), 2, Qt.PenStyle.SolidLine))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    from PyQt6.QtGui import QPainterPath
+                    path = QPainterPath()
+                    path.moveTo(float(self._retouch_lasso_points[0].x()),
+                                float(self._retouch_lasso_points[0].y()))
+                    for p in self._retouch_lasso_points[1:]:
+                        path.lineTo(float(p.x()), float(p.y()))
+                    painter.drawPath(path)
+
         painter.end()
 
     # ── Maus-Events ───────────────────────────────────────────────────────────
@@ -640,6 +697,29 @@ class ImageCanvas(QWidget):
                 self._quad_img_points.append((ix, iy))
                 self.quad_point_added.emit(list(self._quad_img_points))
                 self.update()
+            return
+        if self._mode == self.MODE_RETOUCH:
+            ix, iy = self._canvas_to_img(event.pos())
+            if self._retouch_tool == "clone":
+                if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+                    self._clone_source = (ix, iy)
+                    self._clone_source_set = True
+                    self._clone_offset = None
+                    self.update()
+                    return
+                if self._clone_source_set:
+                    if self._clone_offset is None:
+                        self._clone_offset = (self._clone_source[0] - ix,
+                                              self._clone_source[1] - iy)
+                    self._is_dragging = True
+                    self.clone_stroke.emit(ix, iy)
+            elif self._retouch_tool == "redeye":
+                self._drag_start = event.pos()
+                self._drag_current = event.pos()
+                self._is_dragging = True
+            elif self._retouch_tool == "lasso_fill":
+                self._retouch_lasso_points = [event.pos()]
+                self._is_dragging = True
             return
         if self._mode == self.MODE_DRAW:
             ix, iy = self._canvas_to_img(event.pos())
@@ -693,6 +773,17 @@ class ImageCanvas(QWidget):
             if self._is_dragging:
                 ix, iy = self._canvas_to_img(event.pos())
                 self.paint_stroke.emit(ix, iy)
+            return
+        if self._mode == self.MODE_RETOUCH:
+            self._retouch_mouse_pos = event.pos()
+            if self._retouch_tool == "clone" and self._is_dragging:
+                ix, iy = self._canvas_to_img(event.pos())
+                self.clone_stroke.emit(ix, iy)
+            elif self._retouch_tool == "redeye" and self._is_dragging:
+                self._drag_current = event.pos()
+            elif self._retouch_tool == "lasso_fill" and self._is_dragging:
+                self._retouch_lasso_points.append(event.pos())
+            self.update()
             return
         if self._mode == self.MODE_DRAW and self._is_dragging and self._draw_current:
             ix, iy = self._canvas_to_img(event.pos())
@@ -800,6 +891,28 @@ class ImageCanvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event):
+        if self._mode == self.MODE_RETOUCH:
+            if self._retouch_tool == "clone":
+                self._is_dragging = False
+                self.clone_released.emit()
+            elif self._retouch_tool == "redeye" and self._is_dragging:
+                x1, y1 = self._canvas_to_img(self._drag_start)
+                x2, y2 = self._canvas_to_img(self._drag_current)
+                self._is_dragging = False
+                self._drag_start = None
+                self._drag_current = None
+                w, h = abs(x2 - x1), abs(y2 - y1)
+                if w > 3 and h > 3:
+                    self.redeye_rect_ready.emit(min(x1, x2), min(y1, y2), w, h)
+                self.update()
+            elif self._retouch_tool == "lasso_fill" and self._is_dragging:
+                pts = [self._canvas_to_img(p) for p in self._retouch_lasso_points]
+                self._is_dragging = False
+                self._retouch_lasso_points = []
+                if len(pts) >= 10:
+                    self.retouch_lasso_done.emit(pts)
+                self.update()
+            return
         if self._is_dragging and self._mode == self.MODE_DRAW and self._draw_current:
             pts = self._draw_current["points"]
             # Mindestgröße: mindestens 2 Punkte und etwas Distanz
@@ -1466,6 +1579,7 @@ class EditorScreen(QWidget):
             ("entzerren",      "Entzerren",      ImageCanvas.MODE_NONE,   ""),
             ("anpassen",       "Anpassen",       ImageCanvas.MODE_ADJUST, "← → ziehen zum Anpassen"),
             ("zeichnen",       "Zeichnen",       ImageCanvas.MODE_DRAW,   "Form im Bild zeichnen"),
+            ("retusche",       "Retusche",       ImageCanvas.MODE_RETOUCH, "Bildbereiche reparieren"),
             ("text",           "Text",           ImageCanvas.MODE_TEXT,    "Klicken zum Platzieren"),
             ("bildgroesse",    "Bildgröße",      ImageCanvas.MODE_NONE,   ""),
             ("bildinfos",      "Bildinfos",      ImageCanvas.MODE_NONE,   ""),
@@ -1492,6 +1606,10 @@ class EditorScreen(QWidget):
         self._canvas.quad_point_added.connect(self._on_quad_point_added)
         self._canvas.point_picked.connect(self._on_distortion_center_picked)
         self._canvas.point_pick_committed.connect(self._on_distortion_center_committed)
+        self._canvas.clone_stroke.connect(self._on_clone_stroke)
+        self._canvas.clone_released.connect(self._on_clone_released)
+        self._canvas.redeye_rect_ready.connect(self._on_redeye_rect)
+        self._canvas.retouch_lasso_done.connect(self._on_retouch_lasso)
 
         # Seitenleiste
         self._sidebar = QStackedWidget()
@@ -2122,6 +2240,103 @@ class EditorScreen(QWidget):
             del_btn.clicked.connect(self._text_delete_selected)
             layout.addWidget(del_btn)
 
+        elif key == "retusche":
+            # ── Werkzeug-Auswahl ──────────────────────────────────────────
+            tool_lbl = QLabel("Werkzeug:")
+            tool_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
+            layout.addWidget(tool_lbl)
+            tool_row = QHBoxLayout()
+            tool_row.setSpacing(4)
+            self._retouch_tool_group = QButtonGroup(self)
+            self._retouch_tool_group.setExclusive(True)
+            _rt_style = (
+                "QPushButton { background: #34495e; color: white; border-radius: 6px;"
+                "  padding: 6px 10px; font-size: 12px; }"
+                "QPushButton:checked { background: #3498db; }"
+                "QPushButton:hover { background: #4a6a8a; }"
+            )
+            self._retouch_sub_widgets: dict[str, list] = {"clone": [], "redeye": [], "lasso_fill": []}
+            for tid, tlabel in [("clone", "Klonstempel"), ("redeye", "Rote Augen"),
+                                ("lasso_fill", "Lasso-Füllung")]:
+                btn = QPushButton(tlabel)
+                btn.setCheckable(True)
+                btn.setStyleSheet(_rt_style)
+                btn.clicked.connect(lambda _, t=tid: self._set_retouch_tool(t))
+                self._retouch_tool_group.addButton(btn)
+                tool_row.addWidget(btn)
+                if tid == "clone":
+                    btn.setChecked(True)
+            layout.addLayout(tool_row)
+
+            sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
+            sep.setStyleSheet("color: #ccc;")
+            layout.addWidget(sep)
+
+            # ── Klonstempel-Optionen ─────────────────────────────────────
+            clone_hint = QLabel("Alt + Klick = Quelle wählen\nDann über Ziel malen")
+            clone_hint.setStyleSheet("color: #95a5a6; font-size: 11px;")
+            layout.addWidget(clone_hint)
+            self._retouch_sub_widgets["clone"].append(clone_hint)
+
+            self._clone_status_lbl = QLabel("Quelle: (nicht gesetzt)")
+            self._clone_status_lbl.setStyleSheet("color: #2ecc71; font-size: 12px;")
+            layout.addWidget(self._clone_status_lbl)
+            self._retouch_sub_widgets["clone"].append(self._clone_status_lbl)
+
+            form_clone = QFormLayout()
+            self._retouch_brush_slider = _labeled_slider(
+                form_clone, "Pinselgröße:", 3, 100, 20, self._on_retouch_brush_changed)
+            layout.addLayout(form_clone)
+            # FormLayout-Widgets zum clone-Sub gehören
+            for i in range(form_clone.rowCount()):
+                for j in range(2):
+                    item = form_clone.itemAt(i, QFormLayout.ItemRole(j))
+                    if item and item.widget():
+                        self._retouch_sub_widgets["clone"].append(item.widget())
+
+            clone_reset_btn = QPushButton("Quelle zurücksetzen")
+            clone_reset_btn.clicked.connect(self._clone_reset_source)
+            layout.addWidget(clone_reset_btn)
+            self._retouch_sub_widgets["clone"].append(clone_reset_btn)
+
+            # ── Rote-Augen-Optionen ──────────────────────────────────────
+            redeye_hint = QLabel("Rechteck über dem roten Auge aufziehen")
+            redeye_hint.setStyleSheet("color: #95a5a6; font-size: 11px;")
+            layout.addWidget(redeye_hint)
+            self._retouch_sub_widgets["redeye"].append(redeye_hint)
+
+            form_redeye = QFormLayout()
+            self._redeye_thresh_slider = _labeled_slider(
+                form_redeye, "Empfindlichkeit:", 30, 255, 120, None)
+            layout.addLayout(form_redeye)
+            for i in range(form_redeye.rowCount()):
+                for j in range(2):
+                    item = form_redeye.itemAt(i, QFormLayout.ItemRole(j))
+                    if item and item.widget():
+                        self._retouch_sub_widgets["redeye"].append(item.widget())
+
+            # ── Lasso-Füllung-Optionen ───────────────────────────────────
+            lasso_hint = QLabel("Bereich umfahren → wird mit\numgebenden Pixeln gefüllt")
+            lasso_hint.setStyleSheet("color: #95a5a6; font-size: 11px;")
+            layout.addWidget(lasso_hint)
+            self._retouch_sub_widgets["lasso_fill"].append(lasso_hint)
+
+            form_lasso = QFormLayout()
+            self._inpaint_radius_slider = _labeled_slider(
+                form_lasso, "Radius:", 1, 20, 5, None)
+            layout.addLayout(form_lasso)
+            for i in range(form_lasso.rowCount()):
+                for j in range(2):
+                    item = form_lasso.itemAt(i, QFormLayout.ItemRole(j))
+                    if item and item.widget():
+                        self._retouch_sub_widgets["lasso_fill"].append(item.widget())
+
+            # Initial: nur Klonstempel-Widgets sichtbar
+            for sub_key, widgets in self._retouch_sub_widgets.items():
+                visible = sub_key == "clone"
+                for w in widgets:
+                    w.setVisible(visible)
+
         elif key == "bildgroesse":
             # ── Auflösung ──────────────────────────────────────────────────
             lbl_res = QLabel("Auflösung ändern:")
@@ -2704,6 +2919,17 @@ class EditorScreen(QWidget):
             self._quad_img_points = []
             self._quad_count_lbl.setText("0 / 4 Punkte")
             self._quad_apply_btn.setEnabled(False)
+        if key == "retusche":
+            if checked:
+                self._canvas._retouch_tool = "clone"
+                self._canvas._clone_source = None
+                self._canvas._clone_offset = None
+                self._canvas._clone_source_set = False
+                self._canvas._retouch_lasso_points = []
+                self._set_retouch_tool("clone")
+            else:
+                self._canvas._retouch_lasso_points = []
+                self._canvas.update()
 
         # Nicht-aktive Tool-Bases freigeben (RAM sparen)
         if checked:
@@ -3816,6 +4042,137 @@ class EditorScreen(QWidget):
         self._canvas._draw_shapes.clear()
         self._canvas._draw_current = None
         self._canvas.update()
+
+    # ── Retusche ─────────────────────────────────────────────────────────────
+
+    def _set_retouch_tool(self, tool_id: str):
+        self._canvas._retouch_tool = tool_id
+        # Sub-Widgets umschalten
+        for sub_key, widgets in self._retouch_sub_widgets.items():
+            visible = sub_key == tool_id
+            for w in widgets:
+                w.setVisible(visible)
+        # State zurücksetzen
+        self._canvas._clone_source = None
+        self._canvas._clone_offset = None
+        self._canvas._clone_source_set = False
+        self._canvas._retouch_lasso_points = []
+        self._clone_status_lbl.setText("Quelle: (nicht gesetzt)")
+        self._canvas.update()
+
+    def _on_retouch_brush_changed(self, value: int):
+        self._canvas._retouch_brush_size = value
+
+    def _clone_reset_source(self):
+        self._canvas._clone_source = None
+        self._canvas._clone_offset = None
+        self._canvas._clone_source_set = False
+        self._clone_status_lbl.setText("Quelle: (nicht gesetzt)")
+        self._canvas.update()
+
+    def _on_clone_stroke(self, ix: int, iy: int):
+        """Klonstempel: Pixel aus Quellbereich in Zielbereich kopieren."""
+        if not self._original or not self._canvas._clone_offset:
+            return
+        import numpy as np
+        # Beim ersten Aufruf eines Strichs: History pushen + Array cachen
+        if not hasattr(self, "_clone_arr") or self._clone_arr is None:
+            self._push_history()
+            self._clone_arr = np.array(self._original)
+
+        arr = self._clone_arr
+        ox, oy = self._canvas._clone_offset
+        sx, sy = ix + ox, iy + oy
+        size = self._canvas._retouch_brush_size
+        h, w = arr.shape[:2]
+
+        ty1, ty2 = max(0, iy - size), min(h, iy + size + 1)
+        tx1, tx2 = max(0, ix - size), min(w, ix + size + 1)
+        sy1, sy2 = max(0, sy - size), min(h, sy + size + 1)
+        sx1, sx2 = max(0, sx - size), min(w, sx + size + 1)
+
+        mh = min(ty2 - ty1, sy2 - sy1)
+        mw = min(tx2 - tx1, sx2 - sx1)
+        if mh <= 0 or mw <= 0:
+            return
+
+        Y, X = np.ogrid[0:mh, 0:mw]
+        cy_local = iy - ty1
+        cx_local = ix - tx1
+        circle = (X - cx_local) ** 2 + (Y - cy_local) ** 2 <= size ** 2
+
+        src_patch = arr[sy1:sy1 + mh, sx1:sx1 + mw].copy()
+        arr[ty1:ty1 + mh, tx1:tx1 + mw][circle] = src_patch[circle]
+
+        self._original = Image.fromarray(arr, self._original.mode)
+        self._show_original()
+
+    def _on_clone_released(self):
+        """Klonstempel: Strich beendet, Array-Cache freigeben."""
+        self._clone_arr = None
+        # Quellposition aktualisieren
+        if self._canvas._clone_source_set and self._canvas._clone_source:
+            x, y = self._canvas._clone_source
+            self._clone_status_lbl.setText(f"Quelle: ({x}, {y})")
+
+    def _on_redeye_rect(self, x: int, y: int, w: int, h: int):
+        """Rote-Augen-Korrektur im markierten Bereich."""
+        if not self._original:
+            return
+        import cv2
+        import numpy as np
+        self._push_history()
+
+        arr = np.array(self._original.convert("RGB"))
+        roi = arr[y:y + h, x:x + w]
+        hsv = cv2.cvtColor(roi, cv2.COLOR_RGB2HSV)
+
+        thresh = self._redeye_thresh_slider.value()
+        lower_red1 = np.array([0, thresh // 2, thresh // 2])
+        upper_red1 = np.array([10, 255, 255])
+        lower_red2 = np.array([170, thresh // 2, thresh // 2])
+        upper_red2 = np.array([180, 255, 255])
+
+        mask = cv2.inRange(hsv, lower_red1, upper_red1) | cv2.inRange(hsv, lower_red2, upper_red2)
+
+        if not np.any(mask):
+            return
+
+        # Rote Pixel durch dunkle Grautöne ersetzen
+        brightness = np.mean(roi[mask > 0]) * 0.3
+        roi[mask > 0] = [int(brightness)] * 3
+        arr[y:y + h, x:x + w] = roi
+
+        orig_mode = self._original.mode
+        self._original = Image.fromarray(arr, "RGB")
+        if orig_mode == "RGBA":
+            self._original = self._original.convert("RGBA")
+        self._show_original()
+
+    def _on_retouch_lasso(self, pts: list):
+        """Lasso-Füllung: Markierten Bereich mit umgebenden Pixeln füllen."""
+        if not self._original or len(pts) < 10:
+            return
+        import cv2
+        import numpy as np
+        self._push_history()
+
+        arr = np.array(self._original.convert("RGB"))
+        h, w = arr.shape[:2]
+
+        poly = np.array([[max(0, min(px, w - 1)), max(0, min(py, h - 1))]
+                         for px, py in pts], dtype=np.int32)
+        mask = np.zeros((h, w), dtype=np.uint8)
+        cv2.fillPoly(mask, [poly], 255)
+
+        radius = self._inpaint_radius_slider.value()
+        result = cv2.inpaint(arr, mask, radius, cv2.INPAINT_TELEA)
+
+        orig_mode = self._original.mode
+        self._original = Image.fromarray(result, "RGB")
+        if orig_mode == "RGBA":
+            self._original = self._original.convert("RGBA")
+        self._show_original()
 
     def _draw_commit(self):
         """Alle gezeichneten Formen auf das Bild brennen."""
