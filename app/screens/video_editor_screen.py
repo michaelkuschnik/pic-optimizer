@@ -177,10 +177,12 @@ class RangeSlider(QWidget):
         if self._drag == "in":
             self._in_ms = max(0, min(ms, self._out_ms - 100))
             self.in_changed.emit(self._in_ms)
+            self.seek_requested.emit(self._in_ms)
             self.update()
         elif self._drag == "out":
             self._out_ms = min(self._duration, max(ms, self._in_ms + 100))
             self.out_changed.emit(self._out_ms)
+            self.seek_requested.emit(self._out_ms)
             self.update()
         elif self._drag == "seek":
             self.seek_requested.emit(ms)
