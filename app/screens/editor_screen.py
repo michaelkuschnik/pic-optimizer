@@ -4055,21 +4055,20 @@ class EditorScreen(QWidget):
 
     @staticmethod
     def _smart_inpaint(arr, mask, radius=5):
-        """Exemplar-basiertes Inpainting (Criminisi-Algorithmus).
+        """Exemplar-basiertes Inpainting (Criminisi-Algorithmus, optimiert).
 
         Füllt den maskierten Bereich Patch für Patch von außen nach innen.
         Strukturen (Kanten) werden priorisiert, Texturen aus der Umgebung kopiert.
-        Kein cv2.inpaint — rein Patch-basiert für natürliche Ergebnisse.
         """
         import cv2
         import numpy as np
 
         h, w = arr.shape[:2]
-        patch_sz = 11
+        patch_sz = 9
         half = patch_sz // 2
 
         # ── Auf Arbeitsgröße skalieren (Performance) ─────────────────
-        max_dim = 1200
+        max_dim = 800
         scale = 1.0
         if max(h, w) > max_dim:
             scale = max_dim / max(h, w)
@@ -4085,42 +4084,51 @@ class EditorScreen(QWidget):
         wh, ww = work_img.shape[:2]
         result = work_img.copy()
 
-        # Konfidenz-Map: 1.0 für bekannte Pixel, 0.0 für maskierte
+        # Konfidenz-Map und Gradient (vektorisiert)
         confidence = (1.0 - work_mask / 255.0).astype(np.float32)
-
-        # Gradient des Originalbilds für Prioritätsberechnung
         gray = cv2.cvtColor(work_img, cv2.COLOR_RGB2GRAY).astype(np.float32)
         grad_x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
         grad_y = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        grad_mag = np.abs(grad_x) + np.abs(grad_y) + 0.001
 
         remaining = work_mask.copy()
         known = (work_mask == 0).astype(np.uint8) * 255
+        search_r = min(60, max(30, int(np.count_nonzero(work_mask) ** 0.3) * 3))
 
-        # Suchbereich für Patch-Matching
-        search_r = min(80, max(40, int(np.count_nonzero(work_mask) ** 0.35) * 3))
+        # ── Vorberechnung: bekannte Patches als Suchpool ─────────────
+        # Alle gültigen vollständig-bekannten Patch-Zentren sammeln
+        known_padded = cv2.erode(known, np.ones((patch_sz, patch_sz), np.uint8))
+        pool_ys, pool_xs = np.where(known_padded > 0)
+        # Auf maximal 3000 Kandidaten begrenzen (gleichmäßig verteilt)
+        if len(pool_ys) > 3000:
+            idx = np.linspace(0, len(pool_ys) - 1, 3000, dtype=int)
+            pool_ys, pool_xs = pool_ys[idx], pool_xs[idx]
 
-        max_iter = wh * ww  # Sicherheitsgrenze
+        # Patches vorab extrahieren (Nx9x9x3)
+        pool_patches = np.empty((len(pool_ys), patch_sz, patch_sz, 3),
+                                dtype=np.float32)
+        for i, (py, px) in enumerate(zip(pool_ys, pool_xs)):
+            pool_patches[i] = result[py - half:py + half + 1,
+                                     px - half:px + half + 1]
+
+        max_iter = wh * ww
         iteration = 0
+        k3 = np.ones((3, 3), np.uint8)
 
         while np.any(remaining > 0) and iteration < max_iter:
             iteration += 1
 
-            # ── Randpixel der verbleibenden Maske finden ─────────────
-            dilated = cv2.dilate(known, np.ones((3, 3), np.uint8))
-            boundary = (dilated > 0) & (remaining > 0)
-            by_all, bx_all = np.where(boundary)
-
+            # ── Randpixel finden ──────────────────────────────────────
+            boundary = cv2.dilate(known, k3) & remaining
+            by_all, bx_all = np.where(boundary > 0)
             if len(by_all) == 0:
                 break
 
-            # ── Patch mit höchster Priorität wählen ──────────────────
-            # Nur Patches mit genug Rand betrachten
             valid = ((by_all >= half) & (by_all < wh - half) &
                      (bx_all >= half) & (bx_all < ww - half))
             if not np.any(valid):
-                # Verbleibende Randpixel einzeln füllen (nächster Nachbar)
+                # Restliche Randpixel: nächsten Nachbar kopieren
                 for ry, rx in zip(by_all, bx_all):
-                    # Nächsten bekannten Pixel finden
                     for d in range(1, max(wh, ww)):
                         y1, y2 = max(0, ry - d), min(wh, ry + d + 1)
                         x1, x2 = max(0, rx - d), min(ww, rx + d + 1)
@@ -4136,99 +4144,88 @@ class EditorScreen(QWidget):
             by_v = by_all[valid]
             bx_v = bx_all[valid]
 
-            # Priorität berechnen: Confidence × Gradient (Datenterm)
-            priorities = np.zeros(len(by_v), dtype=np.float32)
-            for idx in range(len(by_v)):
-                py, px = by_v[idx], bx_v[idx]
-                # Confidence-Term: Mittel der Konfidenz im Patch
-                c_patch = confidence[py - half:py + half + 1,
-                                     px - half:px + half + 1]
-                C = np.mean(c_patch)
-                # Daten-Term: Gradientenstärke (Strukturen priorisieren)
-                D = abs(grad_x[py, px]) + abs(grad_y[py, px]) + 0.001
-                priorities[idx] = C * D
+            # ── Priorität vektorisiert berechnen ──────────────────────
+            # Stichprobe: max 200 Randpixel für Prioritätsberechnung
+            if len(by_v) > 200:
+                sample_idx = np.linspace(0, len(by_v) - 1, 200, dtype=int)
+                by_v, bx_v = by_v[sample_idx], bx_v[sample_idx]
 
-            # Besten Patch wählen
-            best_idx = np.argmax(priorities)
-            py, px = int(by_v[best_idx]), int(bx_v[best_idx])
+            conf_vals = confidence[by_v, bx_v]
+            grad_vals = grad_mag[by_v, bx_v]
+            priorities = conf_vals * grad_vals
 
-            # ── Besten passenden Patch in bekanntem Bereich suchen ───
-            tgt = result[py - half:py + half + 1, px - half:px + half + 1].copy()
-            tgt_known = known[py - half:py + half + 1, px - half:px + half + 1]
-            known_mask_patch = tgt_known > 0
+            # Top-8 Patches gleichzeitig verarbeiten
+            n_batch = min(8, len(priorities))
+            top_indices = np.argpartition(priorities, -n_batch)[-n_batch:]
 
-            if not np.any(known_mask_patch):
-                # Nichts bekannt → überspringen, nächster Durchlauf
-                remaining[py, px] = 0
-                known[py, px] = 255
-                continue
+            filled_any = False
+            for bi in top_indices:
+                py, px = int(by_v[bi]), int(bx_v[bi])
+                if remaining[py, px] == 0:
+                    continue
 
-            sy1 = max(half, py - search_r)
-            sy2 = min(wh - half, py + search_r)
-            sx1 = max(half, px - search_r)
-            sx2 = min(ww - half, px + search_r)
+                tgt = result[py - half:py + half + 1,
+                             px - half:px + half + 1].astype(np.float32)
+                tgt_known = known[py - half:py + half + 1, px - half:px + half + 1]
+                known_mask_p = tgt_known > 0
 
-            # Schnelle Suche mit Stichproben
-            n_candidates = min(400, (sy2 - sy1) * (sx2 - sx1))
-            step = max(1, int(((sy2 - sy1) * (sx2 - sx1) / n_candidates) ** 0.5))
+                if not np.any(known_mask_p):
+                    remaining[py, px] = 0
+                    known[py, px] = 255
+                    continue
 
-            best_dist = float("inf")
-            best_match = None
+                # ── Patch-Suche: lokaler Pool (nah am Ziel) ───────────
+                dist_y = np.abs(pool_ys.astype(np.int32) - py)
+                dist_x = np.abs(pool_xs.astype(np.int32) - px)
+                nearby = (dist_y <= search_r) & (dist_x <= search_r)
+                local_idx = np.where(nearby)[0]
 
-            for sy in range(sy1, sy2, step):
-                for sx in range(sx1, sx2, step):
-                    # Kandidat muss vollständig bekannt sein
-                    cand_known = known[sy - half:sy + half + 1,
-                                       sx - half:sx + half + 1]
-                    if not np.all(cand_known > 0):
-                        continue
+                if len(local_idx) == 0:
+                    # Globaler Fallback: nächste 100 Patches
+                    dists_to_target = dist_y + dist_x
+                    local_idx = np.argpartition(dists_to_target,
+                                                min(100, len(dists_to_target) - 1))[:100]
 
-                    cand = result[sy - half:sy + half + 1,
-                                  sx - half:sx + half + 1]
-                    if cand.shape != tgt.shape:
-                        continue
+                # Vektorisierter SSD-Vergleich
+                candidates = pool_patches[local_idx]  # Nx9x9x3
+                tgt_expanded = tgt[np.newaxis, :, :, :]  # 1x9x9x3
 
-                    # SSD nur an bekannten Pixeln vergleichen
-                    diff = (cand[known_mask_patch].astype(np.float32)
-                            - tgt[known_mask_patch].astype(np.float32))
-                    dist = np.sum(diff * diff)
+                # Maske auf 3 Kanäle erweitern
+                km3 = known_mask_p[:, :, np.newaxis]  # 9x9x1
 
-                    if dist < best_dist:
-                        best_dist = dist
-                        best_match = cand.copy()
+                diff = (candidates - tgt_expanded) * km3  # Nur bekannte Pixel
+                ssd = np.sum(diff * diff, axis=(1, 2, 3))
 
-            if best_match is not None:
-                # Unbekannte Pixel aus bestem Patch übernehmen
+                best_i = np.argmin(ssd)
+                best_patch = candidates[best_i].astype(np.uint8)
+
+                # Unbekannte Pixel füllen
                 unknown = tgt_known == 0
                 result[py - half:py + half + 1,
-                       px - half:px + half + 1][unknown] = best_match[unknown]
-                # Konfidenz updaten
+                       px - half:px + half + 1][unknown] = best_patch[unknown]
                 old_conf = confidence[py, px]
                 confidence[py - half:py + half + 1,
                            px - half:px + half + 1][unknown] = old_conf
-                known[py - half:py + half + 1,
-                      px - half:px + half + 1] = 255
-                remaining[py - half:py + half + 1,
-                          px - half:px + half + 1] = 0
-            else:
-                # Kein Match gefunden → mit Nachbar-Mittelwert füllen
-                for d in range(1, search_r):
-                    y1, y2 = max(0, py - d), min(wh, py + d + 1)
-                    x1, x2 = max(0, px - d), min(ww, px + d + 1)
-                    kn = known[y1:y2, x1:x2]
-                    if np.any(kn > 0):
-                        ky, kx = np.where(kn > 0)
-                        vals = result[y1:y2, x1:x2][kn > 0]
-                        result[py, px] = np.mean(vals.reshape(-1, 3)[:5], axis=0).astype(np.uint8)
-                        break
-                known[py, px] = 255
-                remaining[py, px] = 0
-                confidence[py, px] = 0.01
+                known[py - half:py + half + 1, px - half:px + half + 1] = 255
+                remaining[py - half:py + half + 1, px - half:px + half + 1] = 0
+                filled_any = True
+
+            # Pool-Patches bei Bedarf aktualisieren (alle 20 Iterationen)
+            if filled_any and iteration % 20 == 0:
+                known_padded = cv2.erode(known, np.ones((patch_sz, patch_sz), np.uint8))
+                pool_ys, pool_xs = np.where(known_padded > 0)
+                if len(pool_ys) > 3000:
+                    idx = np.linspace(0, len(pool_ys) - 1, 3000, dtype=int)
+                    pool_ys, pool_xs = pool_ys[idx], pool_xs[idx]
+                pool_patches = np.empty((len(pool_ys), patch_sz, patch_sz, 3),
+                                        dtype=np.float32)
+                for i, (cy, cx) in enumerate(zip(pool_ys, pool_xs)):
+                    pool_patches[i] = result[cy - half:cy + half + 1,
+                                             cx - half:cx + half + 1]
 
         # ── Zurück auf Originalgröße skalieren ───────────────────────
         if scale < 1.0:
             result_full = cv2.resize(result, (w, h), interpolation=cv2.INTER_LINEAR)
-            # Nur maskierte Pixel übernehmen
             final = arr.copy()
             final[mask > 0] = result_full[mask > 0]
         else:
