@@ -714,7 +714,15 @@ class VideoEditorScreen(QWidget):
         self._ensure_event_filter()
         self._player.stop()
         self._player.setSource(QUrl())  # Quelle zurücksetzen, damit LoadedMedia erneut feuert
+        # Altes Backup aufräumen (von vorherigem Video)
+        old_backup = getattr(self, "_backup_path", None)
+        if old_backup and old_backup.exists():
+            try:
+                old_backup.unlink()
+            except Exception:
+                pass
         self._file_path = Path(file_path)
+        self._backup_path: Path | None = None
         # Original-Pfad und History nur beim Laden einer neuen (externen) Datei zurücksetzen
         self._original_path = self._file_path
         self._video_history.clear()
@@ -962,8 +970,8 @@ class VideoEditorScreen(QWidget):
     def _update_header_btns(self):
         self._undo_btn.setEnabled(len(self._video_history) > 0)
         self._restore_btn.setEnabled(
-            self._original_path is not None and
-            self._file_path != self._original_path
+            self._backup_path is not None and
+            self._backup_path.exists()
         )
 
     def _undo(self):
@@ -980,17 +988,27 @@ class VideoEditorScreen(QWidget):
         self._update_header_btns()
 
     def _restore_original(self):
-        if self._original_path is None:
+        if self._original_path is None or self._backup_path is None:
             return
+        if not self._backup_path.exists():
+            return
+        # Backup zurück zum Originalnamen kopieren
+        self._player.stop()
+        self._player.setSource(QUrl())
+        import shutil
+        self._original_path.unlink(missing_ok=True)
+        shutil.copy2(str(self._backup_path), str(self._original_path))
+        self._backup_path.unlink()
+        self._backup_path = None
         self._video_history.clear()
         self._file_path = self._original_path
         self._file_label.setText(self._original_path.name)
         self._fps = _detect_fps(self._original_path)
-        self._player.stop()
         self._player.setSource(QUrl.fromLocalFile(str(self._original_path)))
         self._range_slider.set_thumbnails([])
         self._show_first_frame = True
         self._update_header_btns()
+        self.snapshot_saved.emit(str(self._original_path))
 
     def _do_trim(self):
         if not self._file_path:
@@ -1068,6 +1086,12 @@ class VideoEditorScreen(QWidget):
                 result = subprocess.run(cmd, capture_output=True, timeout=300)
 
             if result.returncode == 0 and tmp_path.exists():
+                # Beim ersten Schnitt: Original als Backup sichern
+                if self._backup_path is None:
+                    backup = original.parent / f".{original.name}.backup"
+                    import shutil
+                    shutil.copy2(str(original), str(backup))
+                    self._backup_path = backup
                 # Original durch geschnittene Version ersetzen
                 original.unlink()
                 tmp_path.rename(original)
