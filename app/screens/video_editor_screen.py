@@ -1334,10 +1334,17 @@ class VideoEditorScreen(QWidget):
                                     "Der Ausschnitt entspricht der vollen Videogröße.")
             return
 
-        import subprocess, os
+        import subprocess, os, shutil
         original = self._file_path
         ext = original.suffix
         tmp_path = original.parent / f".tmp_crop_{os.getpid()}{ext}"
+
+        # Alte Temp-Dateien aufräumen
+        for old_tmp in original.parent.glob(".tmp_crop_*"):
+            try:
+                old_tmp.unlink()
+            except Exception:
+                pass
 
         self._player.stop()
         self._player.setSource(QUrl())
@@ -1355,14 +1362,13 @@ class VideoEditorScreen(QWidget):
                 # Backup beim ersten Zuschnitt
                 if self._backup_path is None:
                     backup = original.parent / f".{original.name}.backup"
-                    import shutil
                     shutil.copy2(str(original), str(backup))
                     self._backup_path = backup
                 # Timestamps übernehmen
                 timestamp_src = self._backup_path if self._backup_path else original
                 stat = timestamp_src.stat()
                 original.unlink()
-                tmp_path.rename(original)
+                shutil.move(str(tmp_path), str(original))
                 os.utime(str(original), (stat.st_atime, stat.st_mtime))
                 self._file_path = original
                 self._file_label.setText(original.name)
