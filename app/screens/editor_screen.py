@@ -4053,6 +4053,128 @@ class EditorScreen(QWidget):
     def _on_retouch_brush_changed(self, value: int):
         self._canvas._retouch_brush_size = value
 
+    @staticmethod
+    def _smart_inpaint(arr, mask, radius=5):
+        """Multi-Scale Exemplar-basiertes Inpainting für natürliche Texturerhaltung.
+
+        1. Gauß-Pyramide aufbauen (3-4 Stufen)
+        2. Auf gröbster Stufe cv2.inpaint (hier klein genug für gute Ergebnisse)
+        3. Schicht für Schicht hochskalieren und mit Patch-Matching verfeinern
+        4. Weiche Randübergänge per Gauß-Blending
+        """
+        import cv2
+        import numpy as np
+
+        h, w = arr.shape[:2]
+        mask_area = int(np.count_nonzero(mask))
+
+        # Anzahl Pyramidenstufen nach Maskengröße
+        if mask_area < 2000:
+            levels = 2
+        elif mask_area < 20000:
+            levels = 3
+        else:
+            levels = 4
+
+        # ── Pyramide aufbauen ────────────────────────────────────────
+        pyr_img = [arr.copy()]
+        pyr_mask = [mask.copy()]
+        for _ in range(levels - 1):
+            pyr_img.append(cv2.pyrDown(pyr_img[-1]))
+            m = cv2.resize(pyr_mask[-1],
+                           (pyr_img[-1].shape[1], pyr_img[-1].shape[0]),
+                           interpolation=cv2.INTER_NEAREST)
+            # Leicht dilatieren, damit keine Randpixel durchscheinen
+            m = cv2.dilate(m, np.ones((3, 3), np.uint8))
+            pyr_mask.append(m)
+
+        # ── Von grob nach fein inpainten ─────────────────────────────
+        result = None
+        for i in range(levels - 1, -1, -1):
+            img = pyr_img[i].copy()
+            m = pyr_mask[i]
+
+            if result is not None:
+                # Vorheriges Ergebnis hochskalieren als Initialisierung
+                upscaled = cv2.resize(result, (img.shape[1], img.shape[0]),
+                                      interpolation=cv2.INTER_LINEAR)
+                img[m > 0] = upscaled[m > 0]
+
+            # Inpaint auf dieser Ebene (NS = Navier-Stokes, besser für Texturen)
+            result = cv2.inpaint(img, m, radius, cv2.INPAINT_NS)
+
+        # ── Exemplar-basierte Verfeinerung am Rand ───────────────────
+        # Patch-Matching entlang der Maskengrenze für Texturkontinuität
+        patch_sz = 9
+        half = patch_sz // 2
+        search_range = max(30, int(mask_area ** 0.3) * 5)
+
+        # Randpixel der Maske finden (3px breiter Rand nach innen)
+        kernel_border = np.ones((7, 7), np.uint8)
+        eroded = cv2.erode(mask, kernel_border)
+        border = mask.copy()
+        border[eroded > 0] = 0  # nur äußerer Rand bleibt
+        border_ys, border_xs = np.where(border > 0)
+
+        if len(border_ys) > 0:
+            # Bekannte Pixel im Suchbereich sammeln
+            dilated_search = cv2.dilate(mask, np.ones((search_range, search_range), np.uint8))
+            search_known = (dilated_search > 0) & (mask == 0)
+
+            for by, bx in zip(border_ys, border_xs):
+                if by < half or by >= h - half or bx < half or bx >= w - half:
+                    continue
+
+                # Zielpatch (teils bekannt, teils gefüllt)
+                tgt = result[by - half:by + half + 1, bx - half:bx + half + 1]
+                tgt_mask = mask[by - half:by + half + 1, bx - half:bx + half + 1]
+                known_in_patch = tgt_mask == 0
+                if not np.any(known_in_patch):
+                    continue
+
+                # Suchbereich begrenzen
+                sy1 = max(half, by - search_range)
+                sy2 = min(h - half, by + search_range)
+                sx1 = max(half, bx - search_range)
+                sx2 = min(w - half, bx + search_range)
+
+                best_dist = float("inf")
+                best_patch = None
+                step = max(1, (sy2 - sy1) * (sx2 - sx1) // 300)
+                step = max(1, int(step ** 0.5))
+
+                for sy in range(sy1, sy2, step):
+                    for sx in range(sx1, sx2, step):
+                        if mask[sy, sx] > 0:
+                            continue
+                        cand = arr[sy - half:sy + half + 1, sx - half:sx + half + 1]
+                        if cand.shape != tgt.shape:
+                            continue
+                        # Vergleich nur an bekannten Pixeln
+                        diff = (cand[known_in_patch].astype(np.float32)
+                                - tgt[known_in_patch].astype(np.float32))
+                        dist = np.mean(diff * diff)
+                        if dist < best_dist:
+                            best_dist = dist
+                            best_patch = cand
+
+                if best_patch is not None:
+                    # Nur maskierte Pixel aus bestem Patch übernehmen
+                    fill_pixels = tgt_mask > 0
+                    result[by - half:by + half + 1,
+                           bx - half:bx + half + 1][fill_pixels] = best_patch[fill_pixels]
+
+        # ── Weiche Randübergänge ─────────────────────────────────────
+        # Feather-Maske: Gauß-geblurrt für sanften Übergang
+        feather_px = max(3, radius)
+        ksize = feather_px * 2 + 1
+        soft_mask = cv2.GaussianBlur(mask.astype(np.float32), (ksize, ksize), feather_px)
+        soft_mask = np.clip(soft_mask / 255.0, 0, 1)[:, :, np.newaxis]
+
+        final = (arr.astype(np.float32) * (1 - soft_mask)
+                 + result.astype(np.float32) * soft_mask)
+        return final.astype(np.uint8)
+
     def _on_inpaint_stroke(self, pts: list):
         """Inpaint-Pinsel: Bemalten Bereich mit Umgebung füllen."""
         if not self._original or len(pts) < 3:
@@ -4070,12 +4192,11 @@ class EditorScreen(QWidget):
         pts_arr = np.array([(int(x), int(y)) for x, y in pts], dtype=np.int32)
         for i in range(len(pts_arr) - 1):
             cv2.line(mask, tuple(pts_arr[i]), tuple(pts_arr[i + 1]), 255, brush * 2)
-        # Auch einzelne Kreise an jedem Punkt für lückenlose Abdeckung
         for pt in pts_arr:
             cv2.circle(mask, tuple(pt), brush, 255, -1)
 
         radius = self._inpaint_brush_radius_slider.value()
-        result = cv2.inpaint(arr, mask, radius, cv2.INPAINT_TELEA)
+        result = self._smart_inpaint(arr, mask, radius)
 
         orig_mode = self._original.mode
         self._original = Image.fromarray(result, "RGB")
@@ -4136,7 +4257,7 @@ class EditorScreen(QWidget):
         cv2.fillPoly(mask, [poly], 255)
 
         radius = self._inpaint_radius_slider.value()
-        result = cv2.inpaint(arr, mask, radius, cv2.INPAINT_TELEA)
+        result = self._smart_inpaint(arr, mask, radius)
 
         orig_mode = self._original.mode
         self._original = Image.fromarray(result, "RGB")
