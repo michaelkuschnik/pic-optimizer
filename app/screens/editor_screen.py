@@ -4055,125 +4055,194 @@ class EditorScreen(QWidget):
 
     @staticmethod
     def _smart_inpaint(arr, mask, radius=5):
-        """Multi-Scale Exemplar-basiertes Inpainting für natürliche Texturerhaltung.
+        """Exemplar-basiertes Inpainting (Criminisi-Algorithmus).
 
-        1. Gauß-Pyramide aufbauen (3-4 Stufen)
-        2. Auf gröbster Stufe cv2.inpaint (hier klein genug für gute Ergebnisse)
-        3. Schicht für Schicht hochskalieren und mit Patch-Matching verfeinern
-        4. Weiche Randübergänge per Gauß-Blending
+        Füllt den maskierten Bereich Patch für Patch von außen nach innen.
+        Strukturen (Kanten) werden priorisiert, Texturen aus der Umgebung kopiert.
+        Kein cv2.inpaint — rein Patch-basiert für natürliche Ergebnisse.
         """
         import cv2
         import numpy as np
 
         h, w = arr.shape[:2]
-        mask_area = int(np.count_nonzero(mask))
-
-        # Anzahl Pyramidenstufen nach Maskengröße
-        if mask_area < 2000:
-            levels = 2
-        elif mask_area < 20000:
-            levels = 3
-        else:
-            levels = 4
-
-        # ── Pyramide aufbauen ────────────────────────────────────────
-        pyr_img = [arr.copy()]
-        pyr_mask = [mask.copy()]
-        for _ in range(levels - 1):
-            pyr_img.append(cv2.pyrDown(pyr_img[-1]))
-            m = cv2.resize(pyr_mask[-1],
-                           (pyr_img[-1].shape[1], pyr_img[-1].shape[0]),
-                           interpolation=cv2.INTER_NEAREST)
-            # Leicht dilatieren, damit keine Randpixel durchscheinen
-            m = cv2.dilate(m, np.ones((3, 3), np.uint8))
-            pyr_mask.append(m)
-
-        # ── Von grob nach fein inpainten ─────────────────────────────
-        result = None
-        for i in range(levels - 1, -1, -1):
-            img = pyr_img[i].copy()
-            m = pyr_mask[i]
-
-            if result is not None:
-                # Vorheriges Ergebnis hochskalieren als Initialisierung
-                upscaled = cv2.resize(result, (img.shape[1], img.shape[0]),
-                                      interpolation=cv2.INTER_LINEAR)
-                img[m > 0] = upscaled[m > 0]
-
-            # Inpaint auf dieser Ebene (NS = Navier-Stokes, besser für Texturen)
-            result = cv2.inpaint(img, m, radius, cv2.INPAINT_NS)
-
-        # ── Exemplar-basierte Verfeinerung am Rand ───────────────────
-        # Patch-Matching entlang der Maskengrenze für Texturkontinuität
-        patch_sz = 9
+        patch_sz = 11
         half = patch_sz // 2
-        search_range = max(30, int(mask_area ** 0.3) * 5)
 
-        # Randpixel der Maske finden (3px breiter Rand nach innen)
-        kernel_border = np.ones((7, 7), np.uint8)
-        eroded = cv2.erode(mask, kernel_border)
-        border = mask.copy()
-        border[eroded > 0] = 0  # nur äußerer Rand bleibt
-        border_ys, border_xs = np.where(border > 0)
+        # ── Auf Arbeitsgröße skalieren (Performance) ─────────────────
+        max_dim = 1200
+        scale = 1.0
+        if max(h, w) > max_dim:
+            scale = max_dim / max(h, w)
+            work_img = cv2.resize(arr, None, fx=scale, fy=scale,
+                                  interpolation=cv2.INTER_LINEAR)
+            work_mask = cv2.resize(mask, None, fx=scale, fy=scale,
+                                   interpolation=cv2.INTER_NEAREST)
+            work_mask = (work_mask > 127).astype(np.uint8) * 255
+        else:
+            work_img = arr.copy()
+            work_mask = mask.copy()
 
-        if len(border_ys) > 0:
-            # Bekannte Pixel im Suchbereich sammeln
-            dilated_search = cv2.dilate(mask, np.ones((search_range, search_range), np.uint8))
-            search_known = (dilated_search > 0) & (mask == 0)
+        wh, ww = work_img.shape[:2]
+        result = work_img.copy()
 
-            for by, bx in zip(border_ys, border_xs):
-                if by < half or by >= h - half or bx < half or bx >= w - half:
-                    continue
+        # Konfidenz-Map: 1.0 für bekannte Pixel, 0.0 für maskierte
+        confidence = (1.0 - work_mask / 255.0).astype(np.float32)
 
-                # Zielpatch (teils bekannt, teils gefüllt)
-                tgt = result[by - half:by + half + 1, bx - half:bx + half + 1]
-                tgt_mask = mask[by - half:by + half + 1, bx - half:bx + half + 1]
-                known_in_patch = tgt_mask == 0
-                if not np.any(known_in_patch):
-                    continue
+        # Gradient des Originalbilds für Prioritätsberechnung
+        gray = cv2.cvtColor(work_img, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        grad_x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        grad_y = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
 
-                # Suchbereich begrenzen
-                sy1 = max(half, by - search_range)
-                sy2 = min(h - half, by + search_range)
-                sx1 = max(half, bx - search_range)
-                sx2 = min(w - half, bx + search_range)
+        remaining = work_mask.copy()
+        known = (work_mask == 0).astype(np.uint8) * 255
 
-                best_dist = float("inf")
-                best_patch = None
-                step = max(1, (sy2 - sy1) * (sx2 - sx1) // 300)
-                step = max(1, int(step ** 0.5))
+        # Suchbereich für Patch-Matching
+        search_r = min(80, max(40, int(np.count_nonzero(work_mask) ** 0.35) * 3))
 
-                for sy in range(sy1, sy2, step):
-                    for sx in range(sx1, sx2, step):
-                        if mask[sy, sx] > 0:
-                            continue
-                        cand = arr[sy - half:sy + half + 1, sx - half:sx + half + 1]
-                        if cand.shape != tgt.shape:
-                            continue
-                        # Vergleich nur an bekannten Pixeln
-                        diff = (cand[known_in_patch].astype(np.float32)
-                                - tgt[known_in_patch].astype(np.float32))
-                        dist = np.mean(diff * diff)
-                        if dist < best_dist:
-                            best_dist = dist
-                            best_patch = cand
+        max_iter = wh * ww  # Sicherheitsgrenze
+        iteration = 0
 
-                if best_patch is not None:
-                    # Nur maskierte Pixel aus bestem Patch übernehmen
-                    fill_pixels = tgt_mask > 0
-                    result[by - half:by + half + 1,
-                           bx - half:bx + half + 1][fill_pixels] = best_patch[fill_pixels]
+        while np.any(remaining > 0) and iteration < max_iter:
+            iteration += 1
 
-        # ── Weiche Randübergänge ─────────────────────────────────────
-        # Feather-Maske: Gauß-geblurrt für sanften Übergang
-        feather_px = max(3, radius)
-        ksize = feather_px * 2 + 1
-        soft_mask = cv2.GaussianBlur(mask.astype(np.float32), (ksize, ksize), feather_px)
-        soft_mask = np.clip(soft_mask / 255.0, 0, 1)[:, :, np.newaxis]
+            # ── Randpixel der verbleibenden Maske finden ─────────────
+            dilated = cv2.dilate(known, np.ones((3, 3), np.uint8))
+            boundary = (dilated > 0) & (remaining > 0)
+            by_all, bx_all = np.where(boundary)
 
-        final = (arr.astype(np.float32) * (1 - soft_mask)
-                 + result.astype(np.float32) * soft_mask)
-        return final.astype(np.uint8)
+            if len(by_all) == 0:
+                break
+
+            # ── Patch mit höchster Priorität wählen ──────────────────
+            # Nur Patches mit genug Rand betrachten
+            valid = ((by_all >= half) & (by_all < wh - half) &
+                     (bx_all >= half) & (bx_all < ww - half))
+            if not np.any(valid):
+                # Verbleibende Randpixel einzeln füllen (nächster Nachbar)
+                for ry, rx in zip(by_all, bx_all):
+                    # Nächsten bekannten Pixel finden
+                    for d in range(1, max(wh, ww)):
+                        y1, y2 = max(0, ry - d), min(wh, ry + d + 1)
+                        x1, x2 = max(0, rx - d), min(ww, rx + d + 1)
+                        kn = known[y1:y2, x1:x2]
+                        if np.any(kn > 0):
+                            ky, kx = np.where(kn > 0)
+                            result[ry, rx] = result[y1 + ky[0], x1 + kx[0]]
+                            known[ry, rx] = 255
+                            remaining[ry, rx] = 0
+                            break
+                continue
+
+            by_v = by_all[valid]
+            bx_v = bx_all[valid]
+
+            # Priorität berechnen: Confidence × Gradient (Datenterm)
+            priorities = np.zeros(len(by_v), dtype=np.float32)
+            for idx in range(len(by_v)):
+                py, px = by_v[idx], bx_v[idx]
+                # Confidence-Term: Mittel der Konfidenz im Patch
+                c_patch = confidence[py - half:py + half + 1,
+                                     px - half:px + half + 1]
+                C = np.mean(c_patch)
+                # Daten-Term: Gradientenstärke (Strukturen priorisieren)
+                D = abs(grad_x[py, px]) + abs(grad_y[py, px]) + 0.001
+                priorities[idx] = C * D
+
+            # Besten Patch wählen
+            best_idx = np.argmax(priorities)
+            py, px = int(by_v[best_idx]), int(bx_v[best_idx])
+
+            # ── Besten passenden Patch in bekanntem Bereich suchen ───
+            tgt = result[py - half:py + half + 1, px - half:px + half + 1].copy()
+            tgt_known = known[py - half:py + half + 1, px - half:px + half + 1]
+            known_mask_patch = tgt_known > 0
+
+            if not np.any(known_mask_patch):
+                # Nichts bekannt → überspringen, nächster Durchlauf
+                remaining[py, px] = 0
+                known[py, px] = 255
+                continue
+
+            sy1 = max(half, py - search_r)
+            sy2 = min(wh - half, py + search_r)
+            sx1 = max(half, px - search_r)
+            sx2 = min(ww - half, px + search_r)
+
+            # Schnelle Suche mit Stichproben
+            n_candidates = min(400, (sy2 - sy1) * (sx2 - sx1))
+            step = max(1, int(((sy2 - sy1) * (sx2 - sx1) / n_candidates) ** 0.5))
+
+            best_dist = float("inf")
+            best_match = None
+
+            for sy in range(sy1, sy2, step):
+                for sx in range(sx1, sx2, step):
+                    # Kandidat muss vollständig bekannt sein
+                    cand_known = known[sy - half:sy + half + 1,
+                                       sx - half:sx + half + 1]
+                    if not np.all(cand_known > 0):
+                        continue
+
+                    cand = result[sy - half:sy + half + 1,
+                                  sx - half:sx + half + 1]
+                    if cand.shape != tgt.shape:
+                        continue
+
+                    # SSD nur an bekannten Pixeln vergleichen
+                    diff = (cand[known_mask_patch].astype(np.float32)
+                            - tgt[known_mask_patch].astype(np.float32))
+                    dist = np.sum(diff * diff)
+
+                    if dist < best_dist:
+                        best_dist = dist
+                        best_match = cand.copy()
+
+            if best_match is not None:
+                # Unbekannte Pixel aus bestem Patch übernehmen
+                unknown = tgt_known == 0
+                result[py - half:py + half + 1,
+                       px - half:px + half + 1][unknown] = best_match[unknown]
+                # Konfidenz updaten
+                old_conf = confidence[py, px]
+                confidence[py - half:py + half + 1,
+                           px - half:px + half + 1][unknown] = old_conf
+                known[py - half:py + half + 1,
+                      px - half:px + half + 1] = 255
+                remaining[py - half:py + half + 1,
+                          px - half:px + half + 1] = 0
+            else:
+                # Kein Match gefunden → mit Nachbar-Mittelwert füllen
+                for d in range(1, search_r):
+                    y1, y2 = max(0, py - d), min(wh, py + d + 1)
+                    x1, x2 = max(0, px - d), min(ww, px + d + 1)
+                    kn = known[y1:y2, x1:x2]
+                    if np.any(kn > 0):
+                        ky, kx = np.where(kn > 0)
+                        vals = result[y1:y2, x1:x2][kn > 0]
+                        result[py, px] = np.mean(vals.reshape(-1, 3)[:5], axis=0).astype(np.uint8)
+                        break
+                known[py, px] = 255
+                remaining[py, px] = 0
+                confidence[py, px] = 0.01
+
+        # ── Zurück auf Originalgröße skalieren ───────────────────────
+        if scale < 1.0:
+            result_full = cv2.resize(result, (w, h), interpolation=cv2.INTER_LINEAR)
+            # Nur maskierte Pixel übernehmen
+            final = arr.copy()
+            final[mask > 0] = result_full[mask > 0]
+        else:
+            final = arr.copy()
+            final[mask > 0] = result[mask > 0]
+
+        # ── Weicher Übergang am Rand ─────────────────────────────────
+        feather = max(3, radius)
+        ksize = feather * 2 + 1
+        soft = cv2.GaussianBlur(mask.astype(np.float32), (ksize, ksize), feather)
+        soft = np.clip(soft / 255.0, 0, 1)[:, :, np.newaxis]
+        blended = (arr.astype(np.float32) * (1 - soft)
+                   + final.astype(np.float32) * soft)
+        return blended.astype(np.uint8)
 
     def _on_inpaint_stroke(self, pts: list):
         """Inpaint-Pinsel: Bemalten Bereich mit Umgebung füllen."""
