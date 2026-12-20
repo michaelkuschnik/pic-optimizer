@@ -2311,6 +2311,23 @@ class EditorScreen(QWidget):
                 for w in widgets:
                     w.setVisible(visible)
 
+            # Undo-Button im Panel
+            layout.addSpacing(16)
+            sep_undo = QFrame(); sep_undo.setFrameShape(QFrame.Shape.HLine)
+            sep_undo.setStyleSheet("color: #ccc;")
+            layout.addWidget(sep_undo)
+            retouch_undo_btn = QPushButton("↺ Rückgängig")
+            retouch_undo_btn.setFixedHeight(36)
+            retouch_undo_btn.setStyleSheet(
+                "QPushButton { background: #e67e22; color: white; border-radius: 8px;"
+                "  font-size: 14px; font-weight: bold; }"
+                "QPushButton:hover { background: #d35400; }"
+                "QPushButton:disabled { background: #3a3a3a; color: #666; }"
+            )
+            retouch_undo_btn.clicked.connect(self._undo)
+            layout.addWidget(retouch_undo_btn)
+            self._retouch_undo_btn = retouch_undo_btn
+
         elif key == "bildgroesse":
             # ── Auflösung ──────────────────────────────────────────────────
             lbl_res = QLabel("Auflösung ändern:")
@@ -2572,7 +2589,10 @@ class EditorScreen(QWidget):
 
     def _update_action_buttons(self):
         has_history = len(self._history) > 0
-        self._undo_btn.setEnabled(has_history or self._has_active_preview())
+        can_undo = has_history or self._has_active_preview()
+        self._undo_btn.setEnabled(can_undo)
+        if hasattr(self, "_retouch_undo_btn"):
+            self._retouch_undo_btn.setEnabled(can_undo)
         self._save_btn.setEnabled(self._original is not None)
         self._restore_btn.setEnabled(self._original_at_load is not None)
 
