@@ -35,7 +35,7 @@ class _DateWorker(QRunnable):
 
 
 def _read_date(path: Path) -> str:
-    """Liest das Aufnahmedatum aus EXIF — unterstützt JPEG/PNG/WEBP, RAW und HEIC."""
+    """Liest Aufnahmedatum+Zeit aus EXIF — Format: 'dd.MM.yyyy HH:mm:ss'."""
     ext = path.suffix.lower()
     raw_str = ""
 
@@ -44,20 +44,18 @@ def _read_date(path: Path) -> str:
         try:
             import rawpy
             with rawpy.imread(str(path)) as raw:
-                # rawpy liefert EXIF als Dict (rawpy >= 0.18)
                 if hasattr(raw, "metadata") and hasattr(raw.metadata, "timestamp"):
                     import datetime
                     ts = raw.metadata.timestamp
                     if ts:
                         dt = datetime.datetime.fromtimestamp(ts)
-                        return dt.strftime("%d.%m.%Y")
+                        return dt.strftime("%d.%m.%Y %H:%M:%S")
         except Exception:
             pass
-        # Fallback: PIL öffnet RAW manchmal als Thumbnail + EXIF
         try:
             from PIL import Image as _Img
             with _Img.open(path) as img:
-                raw_str = _exif_date_from_pil(img)
+                raw_str = _exif_datetime_from_pil(img)
         except Exception:
             pass
         return raw_str or _date_from_filename(path)
@@ -69,7 +67,7 @@ def _read_date(path: Path) -> str:
             register_heif_opener()
             from PIL import Image as _Img
             with _Img.open(path) as img:
-                raw_str = _exif_date_from_pil(img)
+                raw_str = _exif_datetime_from_pil(img)
         except Exception:
             pass
         return raw_str or _date_from_filename(path)
@@ -82,7 +80,7 @@ def _read_date(path: Path) -> str:
     try:
         from PIL import Image as _Img
         with _Img.open(path) as img:
-            raw_str = _exif_date_from_pil(img)
+            raw_str = _exif_datetime_from_pil(img)
     except Exception:
         pass
     if raw_str:
@@ -110,32 +108,36 @@ def _date_from_ffprobe(path: Path) -> str:
             return ""
         data = json.loads(result.stdout)
         tags = data.get("format", {}).get("tags", {})
-        # MOV/MP4 speichern das Datum unter verschiedenen Schlüsseln
-        raw = (tags.get("creation_time")
+        raw = (tags.get("com.apple.quicktime.creationdate")
+               or tags.get("creation_time")
                or tags.get("date")
-               or tags.get("com.apple.quicktime.creationdate")
                or "")
         if not raw:
             return ""
         # Format: "2024-06-15T14:32:11.000000Z" oder "2024-06-15"
-        date_part = raw[:10]               # "2024-06-15"
+        raw = raw.strip().rstrip("Z")
+        date_part = raw[:10]
         parts = date_part.split("-")
         if len(parts) == 3 and all(p.isdigit() for p in parts):
-            return f"{parts[2]}.{parts[1]}.{parts[0]}"
+            date_str = f"{parts[2]}.{parts[1]}.{parts[0]}"
+            # Zeit extrahieren falls vorhanden
+            time_str = "00:00:00"
+            if "T" in raw and len(raw) >= 19:
+                time_str = raw[11:19]
+            return f"{date_str} {time_str}"
     except Exception:
         pass
     return ""
 
 
 def _date_from_mtime(path: Path) -> str:
-    """Liest das Datum aus dem Dateisystem-Timestamp (mtime) — gesetzt z.B. von transfer_media."""
+    """Liest das Datum aus dem Dateisystem-Timestamp (mtime)."""
     try:
         import datetime
         ts = path.stat().st_mtime
         dt = datetime.datetime.fromtimestamp(ts)
-        # Plausibilitätsprüfung: kein zukünftiges Datum, nicht vor 1990
         if 1990 <= dt.year <= 2100:
-            return dt.strftime("%d.%m.%Y")
+            return dt.strftime("%d.%m.%Y %H:%M:%S")
     except Exception:
         pass
     return ""
@@ -155,19 +157,17 @@ def _date_from_filename(path: Path) -> str:
     return ""
 
 
-def _exif_date_from_pil(img) -> str:
-    """Extrahiert DateTimeOriginal aus einem geöffneten PIL-Image (inkl. Sub-IFD)."""
+def _exif_datetime_from_pil(img) -> str:
+    """Extrahiert DateTimeOriginal (Datum+Zeit) aus einem geöffneten PIL-Image."""
     try:
         from PIL.ExifTags import TAGS
         exif = img.getexif() if hasattr(img, "getexif") else None
         if not exif:
             return ""
 
-        # 1) Direkt im Haupt-IFD (DateTime, Tag 306)
         tag_map = {TAGS.get(k, k): v for k, v in exif.items()}
         raw = tag_map.get("DateTimeOriginal") or tag_map.get("DateTime")
 
-        # 2) EXIF-Sub-IFD (Tag 34865 = 0x8769) — enthält DateTimeOriginal (36867)
         if not raw and hasattr(exif, "get_ifd"):
             exif_ifd = exif.get_ifd(0x8769)
             if exif_ifd:
@@ -175,9 +175,14 @@ def _exif_date_from_pil(img) -> str:
                 raw = sub_map.get("DateTimeOriginal") or sub_map.get("DateTime")
 
         if raw:
-            parts = str(raw).split(" ")[0].split(":")
-            if len(parts) == 3 and all(p.isdigit() for p in parts):
-                return f"{parts[2]}.{parts[1]}.{parts[0]}"
+            # Format: "2024:06:15 14:32:11"
+            raw = str(raw).strip()
+            date_time = raw.split(" ")
+            date_parts = date_time[0].split(":")
+            if len(date_parts) == 3 and all(p.isdigit() for p in date_parts):
+                date_str = f"{date_parts[2]}.{date_parts[1]}.{date_parts[0]}"
+                time_str = date_time[1] if len(date_time) > 1 else "00:00:00"
+                return f"{date_str} {time_str}"
     except Exception:
         pass
     return ""
@@ -215,7 +220,8 @@ class _ThumbDelegate(QStyledItemDelegate):
         date = index.data(DATE_ROLE)
 
         if self.mode == self.MODE_DATE and date:
-            label = date
+            # Nur Datum anzeigen (ohne Uhrzeit)
+            label = date.split(" ")[0] if " " in date else date
         else:
             label = Path(name).name if name else ""
 
@@ -539,11 +545,18 @@ class GalleryScreen(QWidget):
         items_data = self._collect_model_data()
 
         def _date_sort_key(d):
-            # Format "dd.mm.yyyy" → "yyyy.mm.dd" für korrekte Sortierung
-            parts = d["date"].split(".")
-            if len(parts) == 3 and len(parts[2]) == 4:
-                return f"{parts[2]}.{parts[1]}.{parts[0]}"
-            return d["date"] or "9999.99.99"  # Ohne Datum ans Ende
+            # Format "dd.mm.yyyy HH:MM:SS" → "yyyy.mm.dd HH:MM:SS" für korrekte Sortierung
+            raw = d["date"]
+            if not raw:
+                return "9999.99.99 99:99:99"
+            # Datum und Zeit trennen
+            parts = raw.split(" ", 1)
+            date_part = parts[0]
+            time_part = parts[1] if len(parts) > 1 else "00:00:00"
+            dp = date_part.split(".")
+            if len(dp) == 3 and len(dp[2]) == 4:
+                return f"{dp[2]}.{dp[1]}.{dp[0]} {time_part}"
+            return raw or "9999.99.99 99:99:99"
 
         items_data.sort(key=_date_sort_key)
         self._rebuild_model(items_data)
