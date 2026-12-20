@@ -676,8 +676,15 @@ class VideoEditorScreen(QWidget):
         self._range_slider.sized.connect(self._reload_thumbnails)
         self._range_slider.seek_requested.connect(self._on_range_seek)
 
-        # Crop-Overlay (positioniert sich über dem Video-Widget)
-        self._crop_overlay = _CropOverlay(self._video_widget, parent=self)
+        # Standbild-Label für Crop-Modus (QVideoWidget kann nicht überlagert werden)
+        self._crop_frame_label = QLabel()
+        self._crop_frame_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._crop_frame_label.setStyleSheet("background: #000;")
+        self._crop_frame_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._crop_frame_label.hide()
+
+        # Crop-Overlay (über dem Standbild-Label)
+        self._crop_overlay = _CropOverlay(self._crop_frame_label, parent=self)
         self._crop_overlay.crop_changed.connect(self._on_crop_changed)
 
         # Crop-Steuerleiste
@@ -689,6 +696,7 @@ class VideoEditorScreen(QWidget):
         root.addWidget(self._range_slider)
         root.addWidget(self._crop_controls)
         root.addWidget(self._video_widget, 1)
+        root.addWidget(self._crop_frame_label, 1)
 
     def _build_play_controls(self) -> QWidget:
         w = QWidget()
@@ -1069,7 +1077,7 @@ class VideoEditorScreen(QWidget):
         if crop:
             self._activate_crop()
         else:
-            self._crop_overlay.deactivate()
+            self._deactivate_crop()
 
     # ── Wiedergabe ────────────────────────────────────────────────────────────
 
@@ -1163,9 +1171,9 @@ class VideoEditorScreen(QWidget):
         if abs(new_w - getattr(self, "_last_thumb_w", 0)) > 40:
             self._last_thumb_w = new_w
             QTimer.singleShot(300, self._reload_thumbnails)
-        # Crop-Overlay dem Video-Widget folgen lassen
+        # Crop-Overlay dem Standbild-Label folgen lassen
         if self._crop_overlay.isVisible():
-            QTimer.singleShot(50, self._sync_crop_overlay_geometry)
+            QTimer.singleShot(50, lambda: self._sync_crop_overlay())
 
     def _on_state_changed(self, state):
         playing = state == QMediaPlayer.PlaybackState.PlayingState
@@ -1240,26 +1248,63 @@ class VideoEditorScreen(QWidget):
     # ── Zuschneiden ────────────────────────────────────────────────────────────
 
     def _activate_crop(self):
-        """Crop-Overlay aktivieren. Liest Video-Auflösung via ffprobe."""
+        """Crop-Overlay aktivieren. Extrahiert aktuellen Frame als Standbild."""
         if not self._file_path:
             return
-        # Video pausieren (vermeidet Repaint-Konflikte)
+        pos_ms = self._player.position()
         self._player.pause()
 
         vw, vh = _detect_resolution(self._file_path)
         self._crop_video_w = vw
         self._crop_video_h = vh
-        self._sync_crop_overlay_geometry()
-        self._crop_overlay.activate(vw, vh)
+
+        # Aktuellen Frame als Bild extrahieren
+        import subprocess, tempfile, os
+        tmp_frame = os.path.join(tempfile.gettempdir(), f"_crop_frame_{os.getpid()}.jpg")
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", f"{pos_ms / 1000.0:.3f}",
+                 "-i", str(self._file_path),
+                 "-vframes", "1", "-q:v", "2", tmp_frame],
+                capture_output=True, timeout=10)
+        except Exception:
+            pass
+
+        if os.path.exists(tmp_frame):
+            pixmap = QPixmap(tmp_frame)
+            os.unlink(tmp_frame)
+        else:
+            pixmap = QPixmap(vw, vh)
+            pixmap.fill(QColor(0, 0, 0))
+
+        # Video-Widget ausblenden, Standbild einblenden
+        self._video_widget.hide()
+        self._crop_frame_label.setPixmap(
+            pixmap.scaled(self._crop_frame_label.size(),
+                          Qt.AspectRatioMode.KeepAspectRatio,
+                          Qt.TransformationMode.SmoothTransformation))
+        self._crop_frame_label.show()
+
+        # Overlay über dem Standbild positionieren
+        QTimer.singleShot(50, lambda: self._sync_crop_overlay(vw, vh))
         self._crop_info_lbl.setText(f"Original: {vw} × {vh}  →  Ausschnitt: {vw} × {vh}")
 
-    def _sync_crop_overlay_geometry(self):
-        """Positioniert das Crop-Overlay exakt über dem Video-Widget."""
-        pos = self._video_widget.mapTo(self, QPoint(0, 0))
+    def _sync_crop_overlay(self, vw: int = 0, vh: int = 0):
+        """Positioniert das Crop-Overlay exakt über dem Standbild-Label."""
+        pos = self._crop_frame_label.mapTo(self, QPoint(0, 0))
         self._crop_overlay.setGeometry(
             pos.x(), pos.y(),
-            self._video_widget.width(), self._video_widget.height()
+            self._crop_frame_label.width(), self._crop_frame_label.height()
         )
+        if vw > 0 and vh > 0:
+            self._crop_overlay.activate(vw, vh)
+        self._crop_overlay.raise_()
+
+    def _deactivate_crop(self):
+        """Crop-Modus verlassen: Standbild weg, Video-Widget zurück."""
+        self._crop_overlay.deactivate()
+        self._crop_frame_label.hide()
+        self._video_widget.show()
 
     def _on_crop_changed(self, x: int, y: int, w: int, h: int):
         vw = getattr(self, "_crop_video_w", 0)
@@ -1271,7 +1316,7 @@ class VideoEditorScreen(QWidget):
         vw = getattr(self, "_crop_video_w", 0)
         vh = getattr(self, "_crop_video_h", 0)
         if vw > 0 and vh > 0:
-            self._crop_overlay.activate(vw, vh)
+            self._sync_crop_overlay(vw, vh)
             self._crop_info_lbl.setText(f"Original: {vw} × {vh}  →  Ausschnitt: {vw} × {vh}")
 
     def _do_crop(self):
@@ -1327,8 +1372,8 @@ class VideoEditorScreen(QWidget):
                 self._show_first_frame = True
                 self._video_history.clear()
                 self._update_header_btns()
-                # Crop-Overlay deaktivieren und Toolbar zurücksetzen
-                self._crop_overlay.deactivate()
+                # Crop-Modus beenden und Toolbar zurücksetzen
+                self._deactivate_crop()
                 if "zuschneiden" in self._actions:
                     self._actions["zuschneiden"].setChecked(False)
                 self.snapshot_saved.emit(str(original))
