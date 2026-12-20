@@ -422,11 +422,13 @@ class ImageCanvas(QWidget):
         """Gibt (offset_x, offset_y, scale) des skalierten Bildes zurück."""
         if self._pixmap is None:
             return 0.0, 0.0, 1.0
-        cw, ch = self.width(), self.height()
+        mx, my = 8, 4  # Rand links/rechts und oben/unten
+        cw = self.width() - 2 * mx
+        ch = self.height() - 2 * my
         iw, ih = self._img_size
         scale = min(cw / iw, ch / ih)
-        ox = 8  # linksbündig mit kleinem Rand
-        oy = (ch - ih * scale) / 2
+        ox = mx
+        oy = my + (ch - ih * scale) / 2
         return ox, oy, scale
 
     def _canvas_to_img(self, p: QPoint) -> tuple[int, int]:
