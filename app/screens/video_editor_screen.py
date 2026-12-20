@@ -294,8 +294,8 @@ class _CropOverlay(QWidget):
         self._drag: str | None = None  # "tl","tr","bl","br","t","b","l","r","move", None
         self._drag_start: QPoint | None = None
         self._drag_rect_start: QRect | None = None
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
-        self.setStyleSheet("background: transparent;")
         self.hide()
 
     def activate(self, video_w: int, video_h: int):
@@ -359,11 +359,6 @@ class _CropOverlay(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         vr = self._video_rect()
         cr = self._crop_rect
-
-        # Gesamten Widget-Bereich transparent machen
-        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
-        p.fillRect(self.rect(), Qt.GlobalColor.transparent)
-        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
         # Abgedunkelter Bereich außerhalb des Crops
         p.setBrush(QColor(0, 0, 0, 140))
