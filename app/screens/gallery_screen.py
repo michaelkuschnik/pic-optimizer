@@ -365,6 +365,8 @@ class GalleryScreen(QWidget):
         )
         self._list_view.doubleClicked.connect(self._on_double_click)
         self._list_view.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        self._list_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._list_view.customContextMenuRequested.connect(self._on_context_menu)
 
         layout.addLayout(header)
         layout.addWidget(self._list_view)
@@ -639,6 +641,35 @@ class GalleryScreen(QWidget):
             self._list_view.setCurrentIndex(new_idx)
         else:
             super().keyPressEvent(event)
+
+    def _on_context_menu(self, pos):
+        from PyQt6.QtWidgets import QMenu
+        index = self._list_view.indexAt(pos)
+        if not index.isValid():
+            return
+        item = self._model.itemFromIndex(index)
+        if not item:
+            return
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if not path:
+            return
+
+        menu = QMenu(self)
+        props_action = menu.addAction("ℹ Eigenschaften")
+        action = menu.exec(self._list_view.viewport().mapToGlobal(pos))
+        if action == props_action:
+            self._show_properties(path, index.row())
+
+    def _show_properties(self, file_path: str, row: int):
+        from app.screens.exif_dialog import ExifDialog
+        dlg = ExifDialog(file_path, self)
+        dlg.exec()
+        if dlg.changed:
+            # Datum in der Galerie aktualisieren
+            item = self._model.item(row)
+            if item:
+                item.setData("", DATE_ROLE)
+                self._schedule_date(row, Path(file_path))
 
     def _on_double_click(self, index):
         item = self._model.itemFromIndex(index)
