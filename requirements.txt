@@ -7,3 +7,4 @@ opencv-python>=4.8.0
 rembg>=2.0.50
 numpy>=1.24.0
 shapely>=2.0.0
+python-docx>=1.0.0
